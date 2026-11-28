@@ -5970,7 +5970,7 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
       }
     }
   }
-  auto isCovered = [&]() {
+  auto isCovered = [&](const double theReach) {
     const TopoDS_Face& aCF = TopoDS::Face(aRemovedAsked(1));
     NCollection_IndexedDataMap<TopoDS_Shape,
                                NCollection_List<TopoDS_Shape>,
@@ -6043,7 +6043,7 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
         BRepExtrema_DistShapeShape aDSS(
           BRepBuilderAPI_MakeVertex(aSurf.Value(aP2d.X(), aP2d.Y())).Vertex(),
           anEdges);
-        if (!(aDSS.IsDone() && aDSS.NbSolution() > 0) || aDSS.Value() > aT * (1. - 1.e-2))
+        if (!(aDSS.IsDone() && aDSS.NbSolution() > 0) || aDSS.Value() > aT * theReach)
         {
           return false;
         }
@@ -6054,7 +6054,7 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
   // Refused, at fix level 5, where the tubes cover the one removed face
   // whole: asked once more for the hollow alone (MakeCoveredThickSolid).
   if (BRepOffset_FixLevel() >= 5 && isManifoldAsked && !myDone && aJoinAsked == GeomAbs_Arc
-      && aRemovedAsked.Extent() == 1 && isCovered())
+      && aRemovedAsked.Extent() == 1 && isCovered(1.))
   {
     const BRepOffset_Error aWasError = myError;
     {
@@ -6127,7 +6127,7 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
         BRepGProp::VolumeProperties(aPartShell, aPartV);
         if (std::abs(std::abs(aSkinV.Mass()) - std::abs(aPartV.Mass()))
               > 1.e-7 * std::abs(aPartV.Mass())
-            && isCovered())
+            && isCovered(1. - 1.e-2))
         {
           TopoDS_Shape aNewSkin = aPartShell;
           if ((aSkinV.Mass() < 0.) != (aPartV.Mass() < 0.))
