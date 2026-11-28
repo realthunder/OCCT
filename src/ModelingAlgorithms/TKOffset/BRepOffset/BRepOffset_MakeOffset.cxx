@@ -2195,6 +2195,204 @@ static bool MakeSealedThickSolid(
 }
 
 //=======================================================================
+// function : MakeCoveredThickSolid
+// purpose  : Where the tubes round a removed face's edges cover it whole,
+//            the walls close over it and the answer is the part's skin, the
+//            removed face in it, and a hollow of its own (outward: the part
+//            for a void in a skin of its own). The hollow's faces are all
+//            there among the offset's, glued; but the loops also cut the
+//            removed face by the tubes' lines on it, differently from one
+//            end to the other as comparisons under any tolerance fall, and
+//            its pieces with the scraps of the tubes between them hang on
+//            the hollow by edges of three faces: unwound, they take the
+//            hollow with them or stay on it (the stadium with its top edge
+//            filleted 1.5, the fillet removed from 1.15: nine islands of the
+//            scan refused among the made ones, and a thickness 1e-7 from a
+//            refused one made).
+//
+//            Here the hollow alone: the glued faces without the removed
+//            faces' own pieces, and without every face that then has a free
+//            edge, until none has. What is left has to be closed shells with
+//            no edge on more than two faces; the solid is the part's skin
+//            with them for voids, or outward the one shell with the skin for
+//            a void.
+//=======================================================================
+static bool MakeCoveredThickSolid(
+  const TopoDS_Shape&                                                  theShape,
+  const NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>& theCorks,
+  const BRepAlgo_Image&                                                theImageOffset,
+  const TopoDS_Shape&                                                  theGlued,
+  const double                                                         theOffset,
+  TopoDS_Shape&                                                        theResult)
+{
+  if (theOffset == 0. || theCorks.IsEmpty() || theGlued.IsNull())
+  {
+    return false;
+  }
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aCorkPieces;
+  for (int i = 1; i <= theCorks.Extent(); ++i)
+  {
+    aCorkPieces.Add(theCorks(i));
+    if (theImageOffset.HasImage(theCorks(i)))
+    {
+      NCollection_List<TopoDS_Shape> aLI;
+      theImageOffset.LastImage(theCorks(i), aLI);
+      for (NCollection_List<TopoDS_Shape>::Iterator itI(aLI); itI.More(); itI.Next())
+      {
+        aCorkPieces.Add(itI.Value());
+      }
+    }
+  }
+  NCollection_List<TopoDS_Shape>                         aFaces;
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aSeen;
+  for (TopExp_Explorer anExp(theGlued, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    if (!aCorkPieces.Contains(anExp.Current()) && aSeen.Add(anExp.Current()))
+    {
+      aFaces.Append(anExp.Current());
+    }
+  }
+  // unwound: no face with a free edge
+  NCollection_DataMap<TopoDS_Shape, int, TopTools_ShapeMapHasher> aCount;
+  for (bool isChanged = true; isChanged && !aFaces.IsEmpty();)
+  {
+    isChanged = false;
+    aCount.Clear();
+    for (NCollection_List<TopoDS_Shape>::Iterator itF(aFaces); itF.More(); itF.Next())
+    {
+      for (TopExp_Explorer anExpE(itF.Value(), TopAbs_EDGE); anExpE.More(); anExpE.Next())
+      {
+        if (!BRep_Tool::Degenerated(TopoDS::Edge(anExpE.Current())))
+        {
+          int* aN = aCount.ChangeSeek(anExpE.Current());
+          if (aN)
+          {
+            ++*aN;
+          }
+          else
+          {
+            aCount.Bind(anExpE.Current(), 1);
+          }
+        }
+      }
+    }
+    for (NCollection_List<TopoDS_Shape>::Iterator itF(aFaces); itF.More();)
+    {
+      bool isFree = false;
+      for (TopExp_Explorer anExpE(itF.Value(), TopAbs_EDGE); anExpE.More() && !isFree;
+           anExpE.Next())
+      {
+        const int* aN = aCount.Seek(anExpE.Current());
+        isFree        = aN && *aN < 2;
+      }
+      if (isFree)
+      {
+        aFaces.Remove(itF);
+        isChanged = true;
+      }
+      else
+      {
+        itF.Next();
+      }
+    }
+  }
+  if (aFaces.IsEmpty())
+  {
+    return false;
+  }
+  for (NCollection_DataMap<TopoDS_Shape, int, TopTools_ShapeMapHasher>::Iterator itC(aCount);
+       itC.More();
+       itC.Next())
+  {
+    if (itC.Value() != 2)
+    {
+      return false;
+    }
+  }
+  BRepTools_Quilt aVoidGlue;
+  for (NCollection_List<TopoDS_Shape>::Iterator itF(aFaces); itF.More(); itF.Next())
+  {
+    aVoidGlue.Add(itF.Value());
+  }
+  NCollection_List<TopoDS_Shape> aVoids;
+  for (TopExp_Explorer anExp(aVoidGlue.Shells(), TopAbs_SHELL); anExp.More(); anExp.Next())
+  {
+    if (!BRep_Tool::IsClosed(anExp.Current()))
+    {
+      return false;
+    }
+    aVoids.Append(anExp.Current());
+  }
+  // The skin: the part's faces as they were, the removed ones in it.
+  BRepTools_Quilt aSkinGlue;
+  for (TopExp_Explorer anExp(theShape, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    aSkinGlue.Add(anExp.Current());
+  }
+  for (int i = 1; i <= theCorks.Extent(); ++i)
+  {
+    aSkinGlue.Add(theCorks(i));
+  }
+  TopoDS_Shell aSkin;
+  int          aNbSkin = 0;
+  for (TopExp_Explorer anExp(aSkinGlue.Shells(), TopAbs_SHELL); anExp.More(); anExp.Next())
+  {
+    aSkin = TopoDS::Shell(anExp.Current());
+    ++aNbSkin;
+  }
+  if (aNbSkin != 1 || !BRep_Tool::IsClosed(aSkin))
+  {
+    return false;
+  }
+  auto volume = [](const TopoDS_Shape& theS) {
+    BRep_Builder aB;
+    TopoDS_Solid aSolid;
+    aB.MakeSolid(aSolid);
+    aB.Add(aSolid, theS);
+    GProp_GProps aProps;
+    BRepGProp::VolumeProperties(aSolid, aProps);
+    return aProps.Mass();
+  };
+  const double aSkinVol = volume(aSkin);
+  BRep_Builder aB;
+  TopoDS_Solid aRes;
+  aB.MakeSolid(aRes);
+  if (theOffset > 0.)
+  {
+    if (aVoids.Extent() != 1)
+    {
+      return false;
+    }
+    TopoDS_Shape aOuter    = aVoids.First();
+    const double aOuterVol = volume(aOuter);
+    if (std::abs(aOuterVol) <= std::abs(aSkinVol))
+    {
+      return false;
+    }
+    aB.Add(aRes, aOuterVol < 0. ? aOuter.Reversed() : aOuter);
+    aB.Add(aRes, aSkinVol > 0. ? aSkin.Reversed() : aSkin);
+  }
+  else
+  {
+    aB.Add(aRes, aSkinVol < 0. ? aSkin.Reversed() : aSkin);
+    double aVoidVol = 0.;
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(aVoids); anIt.More(); anIt.Next())
+    {
+      const double aVol = volume(anIt.Value());
+      aVoidVol += std::abs(aVol);
+      aB.Add(aRes, aVol > 0. ? anIt.Value().Reversed() : anIt.Value());
+    }
+    if (aVoidVol >= std::abs(aSkinVol))
+    {
+      return false;
+    }
+  }
+  aRes.Closed(true);
+  theResult = aRes;
+  return true;
+}
+
+//=======================================================================
 // function : MakeThickSolidByPieces
 // purpose  : The faces that stay fall apart into pieces sharing no edge
 //            once the removed faces are gone: a cylinder's side removed
@@ -4519,6 +4717,10 @@ static thread_local bool theIsCapTangentFlush = false;
 //! a removed face's neighbours that are not on the removed face are cut by
 //! its surface too.
 static thread_local bool theIsCuttingFarRounds = false;
+// Asked again for the hollow alone (MakeCoveredThickSolid): the offset's
+// shells as they were glued, before the unwinding, are kept for it.
+static thread_local bool         theIsKeepingHollow = false;
+static thread_local TopoDS_Shape theGluedOffsetShells;
 
 //! A solid that is valid and passes through itself nowhere. BRepCheck looks
 //! at each face and at the shell's edges, two faces a side each: a skin whose
@@ -5768,6 +5970,113 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
       }
     }
   }
+  auto isCovered = [&]() {
+    const TopoDS_Face& aCF = TopoDS::Face(aRemovedAsked(1));
+    NCollection_IndexedDataMap<TopoDS_Shape,
+                               NCollection_List<TopoDS_Shape>,
+                               TopTools_ShapeMapHasher>
+      aMEF;
+    TopExp::MapShapesAndAncestors(aShapeAsked, TopAbs_EDGE, TopAbs_FACE, aMEF);
+    BRep_Builder    aBB;
+    TopoDS_Compound anEdges;
+    aBB.MakeCompound(anEdges);
+    const BRepAdaptor_Surface aSurf(aCF);
+    for (TopExp_Explorer anExpE(aCF, TopAbs_EDGE); anExpE.More(); anExpE.Next())
+    {
+      const TopoDS_Edge& anE = TopoDS::Edge(anExpE.Current());
+      if (BRep_Tool::Degenerated(anE))
+      {
+        continue;
+      }
+      const NCollection_List<TopoDS_Shape>* aLF = aMEF.Seek(anE);
+      if (!aLF || aLF->Extent() != 2)
+      {
+        return false;
+      }
+      const TopoDS_Face& aNF =
+        TopoDS::Face(aLF->First().IsSame(aCF) ? aLF->Last() : aLF->First());
+      if (aNF.IsSame(aCF))
+      {
+        return false;
+      }
+      // tangent across the edge, at its middle
+      double                          aF, aL;
+      const occ::handle<Geom2d_Curve> aC1 = BRep_Tool::CurveOnSurface(anE, aCF, aF, aL);
+      const occ::handle<Geom2d_Curve> aC2 = BRep_Tool::CurveOnSurface(anE, aNF, aF, aL);
+      if (aC1.IsNull() || aC2.IsNull())
+      {
+        return false;
+      }
+      const gp_Pnt2d            aP1 = aC1->Value(0.5 * (aF + aL));
+      const gp_Pnt2d            aP2 = aC2->Value(0.5 * (aF + aL));
+      const BRepAdaptor_Surface aNS(aNF);
+      gp_Pnt                    aP;
+      gp_Vec                    aDu, aDv;
+      aSurf.D1(aP1.X(), aP1.Y(), aP, aDu, aDv);
+      gp_Vec aN1 = aDu.Crossed(aDv);
+      aNS.D1(aP2.X(), aP2.Y(), aP, aDu, aDv);
+      gp_Vec aN2 = aDu.Crossed(aDv);
+      if (aN1.Magnitude() < gp::Resolution() || aN2.Magnitude() < gp::Resolution()
+          || aN1.Normalized().Crossed(aN2.Normalized()).Magnitude() > 1.e-4)
+      {
+        return false;
+      }
+      aBB.Add(anEdges, anE);
+    }
+    occ::handle<IntTools_Context> aCtx = new IntTools_Context;
+    double                        aU1, aU2, aV1, aV2;
+    BRepTools::UVBounds(aCF, aU1, aU2, aV1, aV2);
+    const int    aNbG = 9;
+    const double aT   = std::abs(anOffsetAsked);
+    int          aNbIn = 0;
+    for (int i = 1; i <= aNbG; ++i)
+    {
+      for (int j = 1; j <= aNbG; ++j)
+      {
+        const gp_Pnt2d aP2d(aU1 + (aU2 - aU1) * (i - 0.5) / aNbG,
+                            aV1 + (aV2 - aV1) * (j - 0.5) / aNbG);
+        if (!aCtx->IsPointInFace(aCF, aP2d))
+        {
+          continue;
+        }
+        ++aNbIn;
+        BRepExtrema_DistShapeShape aDSS(
+          BRepBuilderAPI_MakeVertex(aSurf.Value(aP2d.X(), aP2d.Y())).Vertex(),
+          anEdges);
+        if (!(aDSS.IsDone() && aDSS.NbSolution() > 0) || aDSS.Value() > aT * (1. - 1.e-2))
+        {
+          return false;
+        }
+      }
+    }
+    return aNbIn > 0;
+  };
+  // Refused, at fix level 5, where the tubes cover the one removed face
+  // whole: asked once more for the hollow alone (MakeCoveredThickSolid).
+  if (BRepOffset_FixLevel() >= 5 && isManifoldAsked && !myDone && aJoinAsked == GeomAbs_Arc
+      && aRemovedAsked.Extent() == 1 && isCovered())
+  {
+    const BRepOffset_Error aWasError = myError;
+    {
+      struct HollowScope
+      {
+        HollowScope() { theIsKeepingHollow = true; }
+
+        ~HollowScope()
+        {
+          theIsKeepingHollow = false;
+          theGluedOffsetShells.Nullify();
+        }
+      } aScope;
+      anAskAgain(isInterAsked, aJoinAsked);
+    }
+    if (!(myDone && BRepCheck_Analyzer(myOffsetShape).IsValid()))
+    {
+      myDone  = false;
+      myError = aWasError != BRepOffset_NoError ? aWasError : BRepOffset_UnknownError;
+      myOffsetShape.Nullify();
+    }
+  }
   // Where the tubes round a removed face's edges cover it whole -- every
   // edge of it tangent to the face across, every point of it nearer than the
   // thickness to one of its edges -- the walls close over it, the hollow has
@@ -5791,87 +6100,6 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
       aPartShell = aPartShells.Current();
       aPartShells.Next();
     }
-    auto isCovered = [&]() {
-      const TopoDS_Face& aCF = TopoDS::Face(aRemovedAsked(1));
-      NCollection_IndexedDataMap<TopoDS_Shape,
-                                 NCollection_List<TopoDS_Shape>,
-                                 TopTools_ShapeMapHasher>
-        aMEF;
-      TopExp::MapShapesAndAncestors(aShapeAsked, TopAbs_EDGE, TopAbs_FACE, aMEF);
-      BRep_Builder    aBB;
-      TopoDS_Compound anEdges;
-      aBB.MakeCompound(anEdges);
-      const BRepAdaptor_Surface aSurf(aCF);
-      for (TopExp_Explorer anExpE(aCF, TopAbs_EDGE); anExpE.More(); anExpE.Next())
-      {
-        const TopoDS_Edge& anE = TopoDS::Edge(anExpE.Current());
-        if (BRep_Tool::Degenerated(anE))
-        {
-          continue;
-        }
-        const NCollection_List<TopoDS_Shape>* aLF = aMEF.Seek(anE);
-        if (!aLF || aLF->Extent() != 2)
-        {
-          return false;
-        }
-        const TopoDS_Face& aNF =
-          TopoDS::Face(aLF->First().IsSame(aCF) ? aLF->Last() : aLF->First());
-        if (aNF.IsSame(aCF))
-        {
-          return false;
-        }
-        // tangent across the edge, at its middle
-        double                          aF, aL;
-        const occ::handle<Geom2d_Curve> aC1 = BRep_Tool::CurveOnSurface(anE, aCF, aF, aL);
-        const occ::handle<Geom2d_Curve> aC2 = BRep_Tool::CurveOnSurface(anE, aNF, aF, aL);
-        if (aC1.IsNull() || aC2.IsNull())
-        {
-          return false;
-        }
-        const gp_Pnt2d            aP1 = aC1->Value(0.5 * (aF + aL));
-        const gp_Pnt2d            aP2 = aC2->Value(0.5 * (aF + aL));
-        const BRepAdaptor_Surface aNS(aNF);
-        gp_Pnt                    aP;
-        gp_Vec                    aDu, aDv;
-        aSurf.D1(aP1.X(), aP1.Y(), aP, aDu, aDv);
-        gp_Vec aN1 = aDu.Crossed(aDv);
-        aNS.D1(aP2.X(), aP2.Y(), aP, aDu, aDv);
-        gp_Vec aN2 = aDu.Crossed(aDv);
-        if (aN1.Magnitude() < gp::Resolution() || aN2.Magnitude() < gp::Resolution()
-            || aN1.Normalized().Crossed(aN2.Normalized()).Magnitude() > 1.e-4)
-        {
-          return false;
-        }
-        aBB.Add(anEdges, anE);
-      }
-      occ::handle<IntTools_Context> aCtx = new IntTools_Context;
-      double                        aU1, aU2, aV1, aV2;
-      BRepTools::UVBounds(aCF, aU1, aU2, aV1, aV2);
-      const int    aNbG = 9;
-      const double aT   = std::abs(anOffsetAsked);
-      int          aNbIn = 0;
-      for (int i = 1; i <= aNbG; ++i)
-      {
-        for (int j = 1; j <= aNbG; ++j)
-        {
-          const gp_Pnt2d aP2d(aU1 + (aU2 - aU1) * (i - 0.5) / aNbG,
-                              aV1 + (aV2 - aV1) * (j - 0.5) / aNbG);
-          if (!aCtx->IsPointInFace(aCF, aP2d))
-          {
-            continue;
-          }
-          ++aNbIn;
-          BRepExtrema_DistShapeShape aDSS(
-            BRepBuilderAPI_MakeVertex(aSurf.Value(aP2d.X(), aP2d.Y())).Vertex(),
-            anEdges);
-          if (!(aDSS.IsDone() && aDSS.NbSolution() > 0) || aDSS.Value() > aT * (1. - 1.e-2))
-          {
-            return false;
-          }
-        }
-      }
-      return aNbIn > 0;
-    };
     if (aShells.Length() == 2 && !aPartShell.IsNull() && !aPartShells.More())
     {
       // the shell with a face of the part in it, and the part's volume
@@ -6913,7 +7141,29 @@ void BRepOffset_MakeOffset::MakeThickSolidOrRunaway(const Message_ProgressRange&
   //--------------------------------------------------------------
   // Construction of shell parallel to shell (initial without cap).
   //--------------------------------------------------------------
+  theGluedOffsetShells.Nullify();
   MakeOffsetShape(theRange);
+  if (theIsKeepingHollow)
+  {
+    // the hollow alone, of the offset's faces as they were glued
+    const TopoDS_Shape aGlued = theGluedOffsetShells;
+    theGluedOffsetShells.Nullify();
+    TopoDS_Shape aCovered;
+    if (MakeCoveredThickSolid(myShape, myFaces, myImageOffset, aGlued, myOffset, aCovered))
+    {
+      // (the tolerances as MakeOffsetShape settles them after the shells:
+      // the glued faces were kept from before that, and two of them were
+      // invalid as they stood -- the stadium's fillet removed 1.4 outward)
+      TopoDS_Shape aNoShape;
+      UpdateTolerance(aCovered, myFaces, aNoShape);
+      BRepLib::UpdateTolerances(aCovered);
+      myOffsetShape = aCovered;
+      SHOW_TOPO_SHAPE(myOffsetShape, "ThickGlued");
+      myError       = BRepOffset_NoError;
+      myDone        = true;
+      return;
+    }
+  }
 
   if (!myDone)
   {
@@ -13242,6 +13492,10 @@ void BRepOffset_MakeOffset::MakeShells(const Message_ProgressRange& theRange)
     }
   }
   SHOW_TOPO_SHAPE(myOffsetShape, "OffsetShape");
+  if (theIsKeepingHollow)
+  {
+    theGluedOffsetShells = myOffsetShape;
+  }
 }
 
 //=================================================================================================
