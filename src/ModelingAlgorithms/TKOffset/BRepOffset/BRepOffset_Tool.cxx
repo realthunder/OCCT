@@ -515,6 +515,14 @@ void BRepOffset_Tool::OrientSection(const TopoDS_Edge&  E,
   occ::handle<Geom2d_Curve> C1 = BRep_Tool::CurveOnSurface(E, F1, f, l);
   occ::handle<Geom2d_Curve> C2 = BRep_Tool::CurveOnSurface(E, F2, f, l);
   occ::handle<Geom_Curve>   C  = BRep_Tool::Curve(E, L, f, l);
+  // A section edge that has no curve, or none on one of the two faces, was
+  // read here without a look (a thick solid of #474's helix with its second
+  // fillet, its first face removed outward: a segmentation fault). Refused.
+  if (S1.IsNull() || S2.IsNull() || C1.IsNull() || C2.IsNull() || C.IsNull())
+  {
+    throw Standard_ConstructionError(
+      "BRepOffset_Tool::OrientSection: a section edge without its curve on a face");
+  }
 
   BRepAdaptor_Curve BAcurve(E);
 
