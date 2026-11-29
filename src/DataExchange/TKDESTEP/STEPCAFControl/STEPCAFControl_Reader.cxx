@@ -8099,7 +8099,9 @@ bool STEPCAFControl_Reader::ReadGDTs(const occ::handle<XSControl_WorkSession>& t
   }
   // The datums no frame read cites -- none does (NIST CTC-03's F, a datum feature with its
   // graphic and its validation property), or only one not read: read alone, of no tolerance.
-  // One whose feature has a target is left: its targets are read by the frames that cite them
+  // A datum of targets too, its targets with it: a frame citing it reads them, and one no
+  // frame cites lost them all (FreeCAD's own datum of three points, written and read again).
+  // One whose feature or targets a frame has read is left
   for (int i = 1; i <= nb; i++)
   {
     occ::handle<StepDimTol_Datum> aDatum = occ::down_cast<StepDimTol_Datum>(aModel->Value(i));
@@ -8107,7 +8109,7 @@ bool STEPCAFControl_Reader::ReadGDTs(const occ::handle<XSControl_WorkSession>& t
     {
       continue;
     }
-    bool isRead = false, hasTarget = false;
+    bool isRead = false;
     for (Interface_EntityIterator anIter = aGraph.Sharings(aDatum); anIter.More(); anIter.Next())
     {
       occ::handle<StepRepr_ShapeAspectRelationship> aSAR =
@@ -8127,11 +8129,10 @@ bool STEPCAFControl_Reader::ReadGDTs(const occ::handle<XSControl_WorkSession>& t
         {
           continue;
         }
-        hasTarget = hasTarget || aSA->IsKind(STANDARD_TYPE(StepDimTol_DatumTarget));
-        isRead    = isRead || myGDTMap.IsBound(aSA);
+        isRead = isRead || myGDTMap.IsBound(aSA);
       }
     }
-    if (isRead || hasTarget)
+    if (isRead)
     {
       continue;
     }
