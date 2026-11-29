@@ -2195,6 +2195,99 @@ static bool MakeSealedThickSolid(
 }
 
 //=======================================================================
+// function : IsCoveredByTubes
+// purpose  : The tubes round a removed face's edges cover it whole: every
+//            edge of it is tangent to the face across, and every point of
+//            it is nearer than theReach times the thickness to one of its
+//            edges.
+//=======================================================================
+static bool IsCoveredByTubes(const TopoDS_Shape& theShape,
+                             const TopoDS_Face&  theFace,
+                             const double        theOffset,
+                             const double        theReach)
+{
+  const TopoDS_Face& aCF = theFace;
+  NCollection_IndexedDataMap<TopoDS_Shape,
+                             NCollection_List<TopoDS_Shape>,
+                             TopTools_ShapeMapHasher>
+    aMEF;
+  TopExp::MapShapesAndAncestors(theShape, TopAbs_EDGE, TopAbs_FACE, aMEF);
+  BRep_Builder    aBB;
+  TopoDS_Compound anEdges;
+  aBB.MakeCompound(anEdges);
+  const BRepAdaptor_Surface aSurf(aCF);
+  for (TopExp_Explorer anExpE(aCF, TopAbs_EDGE); anExpE.More(); anExpE.Next())
+  {
+    const TopoDS_Edge& anE = TopoDS::Edge(anExpE.Current());
+    if (BRep_Tool::Degenerated(anE))
+    {
+      continue;
+    }
+    const NCollection_List<TopoDS_Shape>* aLF = aMEF.Seek(anE);
+    if (!aLF || aLF->Extent() != 2)
+    {
+      return false;
+    }
+    const TopoDS_Face& aNF =
+      TopoDS::Face(aLF->First().IsSame(aCF) ? aLF->Last() : aLF->First());
+    if (aNF.IsSame(aCF))
+    {
+      return false;
+    }
+    // tangent across the edge, at its middle
+    double                          aF, aL;
+    const occ::handle<Geom2d_Curve> aC1 = BRep_Tool::CurveOnSurface(anE, aCF, aF, aL);
+    const occ::handle<Geom2d_Curve> aC2 = BRep_Tool::CurveOnSurface(anE, aNF, aF, aL);
+    if (aC1.IsNull() || aC2.IsNull())
+    {
+      return false;
+    }
+    const gp_Pnt2d            aP1 = aC1->Value(0.5 * (aF + aL));
+    const gp_Pnt2d            aP2 = aC2->Value(0.5 * (aF + aL));
+    const BRepAdaptor_Surface aNS(aNF);
+    gp_Pnt                    aP;
+    gp_Vec                    aDu, aDv;
+    aSurf.D1(aP1.X(), aP1.Y(), aP, aDu, aDv);
+    gp_Vec aN1 = aDu.Crossed(aDv);
+    aNS.D1(aP2.X(), aP2.Y(), aP, aDu, aDv);
+    gp_Vec aN2 = aDu.Crossed(aDv);
+    if (aN1.Magnitude() < gp::Resolution() || aN2.Magnitude() < gp::Resolution()
+        || aN1.Normalized().Crossed(aN2.Normalized()).Magnitude() > 1.e-4)
+    {
+      return false;
+    }
+    aBB.Add(anEdges, anE);
+  }
+  occ::handle<IntTools_Context> aCtx = new IntTools_Context;
+  double                        aU1, aU2, aV1, aV2;
+  BRepTools::UVBounds(aCF, aU1, aU2, aV1, aV2);
+  const int    aNbG = 9;
+  const double aT   = std::abs(theOffset);
+  int          aNbIn = 0;
+  for (int i = 1; i <= aNbG; ++i)
+  {
+    for (int j = 1; j <= aNbG; ++j)
+    {
+      const gp_Pnt2d aP2d(aU1 + (aU2 - aU1) * (i - 0.5) / aNbG,
+                          aV1 + (aV2 - aV1) * (j - 0.5) / aNbG);
+      if (!aCtx->IsPointInFace(aCF, aP2d))
+      {
+        continue;
+      }
+      ++aNbIn;
+      BRepExtrema_DistShapeShape aDSS(
+        BRepBuilderAPI_MakeVertex(aSurf.Value(aP2d.X(), aP2d.Y())).Vertex(),
+        anEdges);
+      if (!(aDSS.IsDone() && aDSS.NbSolution() > 0) || aDSS.Value() > aT * theReach)
+      {
+        return false;
+      }
+    }
+  }
+  return aNbIn > 0;
+}
+
+//=======================================================================
 // function : MakeCoveredThickSolid
 // purpose  : Where the tubes round a removed face's edges cover it whole,
 //            the walls close over it and the answer is the part's skin, the
@@ -5971,85 +6064,7 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
     }
   }
   auto isCovered = [&](const double theReach) {
-    const TopoDS_Face& aCF = TopoDS::Face(aRemovedAsked(1));
-    NCollection_IndexedDataMap<TopoDS_Shape,
-                               NCollection_List<TopoDS_Shape>,
-                               TopTools_ShapeMapHasher>
-      aMEF;
-    TopExp::MapShapesAndAncestors(aShapeAsked, TopAbs_EDGE, TopAbs_FACE, aMEF);
-    BRep_Builder    aBB;
-    TopoDS_Compound anEdges;
-    aBB.MakeCompound(anEdges);
-    const BRepAdaptor_Surface aSurf(aCF);
-    for (TopExp_Explorer anExpE(aCF, TopAbs_EDGE); anExpE.More(); anExpE.Next())
-    {
-      const TopoDS_Edge& anE = TopoDS::Edge(anExpE.Current());
-      if (BRep_Tool::Degenerated(anE))
-      {
-        continue;
-      }
-      const NCollection_List<TopoDS_Shape>* aLF = aMEF.Seek(anE);
-      if (!aLF || aLF->Extent() != 2)
-      {
-        return false;
-      }
-      const TopoDS_Face& aNF =
-        TopoDS::Face(aLF->First().IsSame(aCF) ? aLF->Last() : aLF->First());
-      if (aNF.IsSame(aCF))
-      {
-        return false;
-      }
-      // tangent across the edge, at its middle
-      double                          aF, aL;
-      const occ::handle<Geom2d_Curve> aC1 = BRep_Tool::CurveOnSurface(anE, aCF, aF, aL);
-      const occ::handle<Geom2d_Curve> aC2 = BRep_Tool::CurveOnSurface(anE, aNF, aF, aL);
-      if (aC1.IsNull() || aC2.IsNull())
-      {
-        return false;
-      }
-      const gp_Pnt2d            aP1 = aC1->Value(0.5 * (aF + aL));
-      const gp_Pnt2d            aP2 = aC2->Value(0.5 * (aF + aL));
-      const BRepAdaptor_Surface aNS(aNF);
-      gp_Pnt                    aP;
-      gp_Vec                    aDu, aDv;
-      aSurf.D1(aP1.X(), aP1.Y(), aP, aDu, aDv);
-      gp_Vec aN1 = aDu.Crossed(aDv);
-      aNS.D1(aP2.X(), aP2.Y(), aP, aDu, aDv);
-      gp_Vec aN2 = aDu.Crossed(aDv);
-      if (aN1.Magnitude() < gp::Resolution() || aN2.Magnitude() < gp::Resolution()
-          || aN1.Normalized().Crossed(aN2.Normalized()).Magnitude() > 1.e-4)
-      {
-        return false;
-      }
-      aBB.Add(anEdges, anE);
-    }
-    occ::handle<IntTools_Context> aCtx = new IntTools_Context;
-    double                        aU1, aU2, aV1, aV2;
-    BRepTools::UVBounds(aCF, aU1, aU2, aV1, aV2);
-    const int    aNbG = 9;
-    const double aT   = std::abs(anOffsetAsked);
-    int          aNbIn = 0;
-    for (int i = 1; i <= aNbG; ++i)
-    {
-      for (int j = 1; j <= aNbG; ++j)
-      {
-        const gp_Pnt2d aP2d(aU1 + (aU2 - aU1) * (i - 0.5) / aNbG,
-                            aV1 + (aV2 - aV1) * (j - 0.5) / aNbG);
-        if (!aCtx->IsPointInFace(aCF, aP2d))
-        {
-          continue;
-        }
-        ++aNbIn;
-        BRepExtrema_DistShapeShape aDSS(
-          BRepBuilderAPI_MakeVertex(aSurf.Value(aP2d.X(), aP2d.Y())).Vertex(),
-          anEdges);
-        if (!(aDSS.IsDone() && aDSS.NbSolution() > 0) || aDSS.Value() > aT * theReach)
-        {
-          return false;
-        }
-      }
-    }
-    return aNbIn > 0;
+    return IsCoveredByTubes(aShapeAsked, TopoDS::Face(aRemovedAsked(1)), anOffsetAsked, theReach);
   };
   // Refused, at fix level 5, where the tubes cover the one removed face
   // whole: asked once more for the hollow alone (MakeCoveredThickSolid).
@@ -6755,8 +6770,24 @@ void BRepOffset_MakeOffset::MakeThickSolidAsGiven(const Message_ProgressRange& t
   // removed inward, is made so and not otherwise -- the two ways of the
   // loops without it made nothing of what this makes, and cost #613's part
   // 8 s on a refusal of 14. From fix level 5.
+  //
+  // Not where the tubes cover the one removed face whole: there is no rim to
+  // cut the wall off flush at, the walls close over the face, and this
+  // attempt's hollow, closed by the neighbours' offsets carried on, is short
+  // of the one the tubes bound (the box with its uprights filleted 5 and its
+  // bottom edges 2, a bottom corner fillet removed, 1.6 inward: 0.0975 of
+  // 11516.6 counted as wall, up to 1.68 from every face that stays -- at one
+  // corner, where this attempt happened to be made, and not at its mirror).
+  // Left refused here, the hollow is taken out by itself after
+  // (MakeCoveredThickSolid).
+  // Nor where they all but cover it, to 1.05 of the thickness: the same
+  // hollow there, the same box at 1.52, 5780.3954 at two corners where the
+  // other two have a pit left in the skin and 5780.2083, on the line of the
+  // values before; left refused.
   if (!myDone && !isInter && BRepOffset_FixLevel() >= 5 && aJoinAsked == GeomAbs_Arc
-      && theHasTangentCapEdge && IsOfElementarySurfaces(aShape))
+      && theHasTangentCapEdge && IsOfElementarySurfaces(aShape)
+      && !(aRemoved.Extent() == 1
+           && IsCoveredByTubes(aShape, TopoDS::Face(aRemoved(1)), anOffset, 1.05)))
   {
     struct FlushScope
     {
