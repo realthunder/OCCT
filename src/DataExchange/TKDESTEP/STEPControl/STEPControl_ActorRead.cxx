@@ -1738,6 +1738,16 @@ static TopoDS_Shape transferSupplementalCurve(
 occ::handle<TransferBRep_ShapeBinder> STEPControl_ActorRead::TransferEntity(
   const occ::handle<StepRepr_ConstructiveGeometryRepresentationRelationship>& theCGRR,
   const occ::handle<Transfer_TransientProcess>&                               theTP,
+  const StepData_Factors&                                                     theLocalFactors)
+{
+  return TransferEntity(theCGRR, theTP, theLocalFactors, true, true);
+}
+
+//=================================================================================================
+
+occ::handle<TransferBRep_ShapeBinder> STEPControl_ActorRead::TransferEntity(
+  const occ::handle<StepRepr_ConstructiveGeometryRepresentationRelationship>& theCGRR,
+  const occ::handle<Transfer_TransientProcess>&                               theTP,
   const StepData_Factors&                                                     theLocalFactors,
   const bool                                                                  theAxesAsPlanes,
   const bool                                                                  theCurves)
@@ -3034,6 +3044,27 @@ void STEPControl_ActorRead::SetModel(const occ::handle<Interface_InterfaceModel>
 // Method  : TransferRelatedSRR
 // Purpose : Helper method to transfer SRR related to the representation
 //=======================================================================
+TopoDS_Shape STEPControl_ActorRead::TransferRelatedSRR(
+  const occ::handle<Transfer_TransientProcess>&     theTP,
+  const occ::handle<StepShape_ShapeRepresentation>& theRep,
+  const bool                                        theUseTrsf,
+  const bool                                        theReadConstructiveGeomRR,
+  const StepData_Factors&                           theLocalFactors,
+  TopoDS_Compound&                                  theCund,
+  Message_ProgressScope&                            thePS)
+{
+  return TransferRelatedSRR(theTP,
+                            theRep,
+                            theUseTrsf,
+                            theReadConstructiveGeomRR,
+                            theLocalFactors,
+                            theCund,
+                            thePS,
+                            false);
+}
+
+//=================================================================================================
+
 TopoDS_Shape STEPControl_ActorRead::TransferRelatedSRR(
   const occ::handle<Transfer_TransientProcess>&     theTP,
   const occ::handle<StepShape_ShapeRepresentation>& theRep,

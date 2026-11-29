@@ -402,6 +402,18 @@ protected:
     occ::handle<StepRepr_RepresentationContext>&       theRC,
     occ::handle<StepAP242_GeometricItemSpecificUsage>& theGISU);
 
+  //! upstream's signature, kept for binaries built against upstream OCCT (ABI; tests/fork/abi): the
+  //! one below with no label, type or geometry
+  void writePresentation(const occ::handle<XSControl_WorkSession>&    theWS,
+                         const TopoDS_Shape&                          thePresentation,
+                         const occ::handle<TCollection_HAsciiString>& thePrsName,
+                         const bool                                   theHasSemantic,
+                         const bool                                   theHasPlane,
+                         const gp_Ax2&                                theAnnotationPlane,
+                         const gp_Pnt&                                theTextPosition,
+                         const occ::handle<Standard_Transient>&       theDimension,
+                         const StepData_Factors& theLocalFactors = StepData_Factors());
+
   void writePresentation(const occ::handle<XSControl_WorkSession>&    theWS,
                          const TDF_Label&                             theLabel,
                          const TopoDS_Shape&                          thePresentation,
@@ -432,14 +444,30 @@ protected:
     const occ::handle<StepDimTol_Datum>&      theWrittenDatum,
     const StepData_Factors&                   theLocalFactors = StepData_Factors());
 
+  //! upstream's signature, kept for binaries built against upstream OCCT (ABI; tests/fork/abi)
+  void writeToleranceZone(const occ::handle<XSControl_WorkSession>&                 theWS,
+                          const occ::handle<XCAFDimTolObjects_GeomToleranceObject>& theObject,
+                          const occ::handle<StepDimTol_GeometricTolerance>&         theEntity,
+                          const occ::handle<StepRepr_RepresentationContext>&        theRC);
+
   void writeToleranceZone(const occ::handle<XSControl_WorkSession>&                 theWS,
                           const occ::handle<XCAFDimTolObjects_GeomToleranceObject>& theObject,
                           const occ::handle<StepDimTol_GeometricTolerance>&         theEntity,
                           const occ::handle<StepRepr_RepresentationContext>&        theRC,
-                          const StepData_Factors& theLocalFactors = StepData_Factors());
+                          const StepData_Factors&                                   theLocalFactors);
+
+  //! writeGeomToleranceEx(), the tolerance it writes not returned: upstream's signature, kept for binaries built against upstream OCCT (ABI; tests/fork/abi)
+  //! (MSVC names a function by its return type too)
+  void writeGeomTolerance(
+    const occ::handle<XSControl_WorkSession>&                                  theWS,
+    const NCollection_Sequence<TDF_Label>&                                     theShapeSeqL,
+    const TDF_Label&                                                           theGeomTolL,
+    const occ::handle<NCollection_HArray1<StepDimTol_DatumSystemOrReference>>& theDatumSystem,
+    const occ::handle<StepRepr_RepresentationContext>&                         theRC,
+    const StepData_Factors& theLocalFactors = StepData_Factors());
 
   //! The tolerance written, null if none
-  occ::handle<StepDimTol_GeometricTolerance> writeGeomTolerance(
+  occ::handle<StepDimTol_GeometricTolerance> writeGeomToleranceEx(
     const occ::handle<XSControl_WorkSession>&                                  theWS,
     const NCollection_Sequence<TDF_Label>&                                     theShapeSeqL,
     const TDF_Label&                                                           theGeomTolL,

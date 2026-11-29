@@ -28,6 +28,7 @@
 #include <TDataStd_Name.hxx>
 
 #include <XCAFDimTolObjects_DatumObject.hxx>
+#include <XCAFDimTolObjects_DatumObjectEx.hxx>
 
 IMPLEMENT_STANDARD_RTTIEXT(XCAFDoc_Datum, TDF_Attribute)
 
@@ -361,7 +362,8 @@ void XCAFDoc_Datum::SetObject(const occ::handle<XCAFDimTolObjects_DatumObject>& 
       TDataStd_Name::Set(aLPres, str);
     }
     // The kind of graphic it is, as a file named it
-    occ::handle<TCollection_HAsciiString> aType = theObject->GetPresentationType();
+    occ::handle<TCollection_HAsciiString> aType =
+      XCAFDimTolObjects_DatumObjectEx::Of(theObject)->GetPresentationType();
     if (!aType.IsNull() && aType->Length() > 0)
     {
       TDataStd_Name::Set(aLPres.FindChild(1), TCollection_ExtendedString(aType->String()));
@@ -373,7 +375,8 @@ void XCAFDoc_Datum::SetObject(const occ::handle<XCAFDimTolObjects_DatumObject>& 
 
 occ::handle<XCAFDimTolObjects_DatumObject> XCAFDoc_Datum::GetObject() const
 {
-  occ::handle<XCAFDimTolObjects_DatumObject> anObj = new XCAFDimTolObjects_DatumObject();
+  // The fork's fields with the base's (the base class is upstream's, ABI)
+  occ::handle<XCAFDimTolObjects_DatumObjectEx> anObj = new XCAFDimTolObjects_DatumObjectEx();
 
   occ::handle<TDataStd_Name>            aSemanticNameAttr;
   occ::handle<TCollection_HAsciiString> aSemanticName;

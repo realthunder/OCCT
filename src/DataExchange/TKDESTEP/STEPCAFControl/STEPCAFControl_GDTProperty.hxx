@@ -118,9 +118,13 @@ public:
 
   //! The shape's graphic, its coordinates divided by theLengthFactor: in the file's
   //! length unit
+  //! GetTessellation(theShape, 1.): upstream's signature, kept for binaries built against upstream OCCT (ABI; tests/fork/abi)
+  Standard_EXPORT static occ::handle<StepVisual_TessellatedGeometricSet> GetTessellation(
+    const TopoDS_Shape& theShape);
+
   Standard_EXPORT static occ::handle<StepVisual_TessellatedGeometricSet> GetTessellation(
     const TopoDS_Shape& theShape,
-    const double        theLengthFactor = 1.);
+    const double        theLengthFactor);
 };
 
 #endif // _STEPCAFControl_GDTProperty_HeaderFile

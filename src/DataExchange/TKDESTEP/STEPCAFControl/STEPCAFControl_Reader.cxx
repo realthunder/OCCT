@@ -261,6 +261,9 @@
 #include <XCAFDimTolObjects_DimensionObject.hxx>
 #include <XCAFDimTolObjects_GeomToleranceObject.hxx>
 #include <XCAFDimTolObjects_DatumObject.hxx>
+#include <XCAFDimTolObjects_DatumObjectEx.hxx>
+#include <XCAFDimTolObjects_DimensionObjectEx.hxx>
+#include <XCAFDimTolObjects_GeomToleranceObjectEx.hxx>
 #include <XCAFView_Object.hxx>
 #include <XSAlgo.hxx>
 #include <XSAlgo_ShapeProcessor.hxx>
@@ -296,6 +299,29 @@
 #include <Message.hxx>
 #include <Message_Messenger.hxx>
 #include <OSD_Timer.hxx>
+
+namespace
+{
+//! The kind of graphic presenting a datum, dimension or tolerance, kept in the fork's Ex
+//! class of each (their base classes are upstream's, ABI): every one the reader fills is
+//! one, made so by the reader or by the XCAFDoc attribute's GetObject()
+void setPresentationType(const occ::handle<Standard_Transient>&      theObj,
+                         const occ::handle<TCollection_HAsciiString>& theType)
+{
+  if (auto aDim = occ::down_cast<XCAFDimTolObjects_DimensionObjectEx>(theObj))
+  {
+    aDim->SetPresentationType(theType);
+  }
+  else if (auto aDatum = occ::down_cast<XCAFDimTolObjects_DatumObjectEx>(theObj))
+  {
+    aDatum->SetPresentationType(theType);
+  }
+  else if (auto aTol = occ::down_cast<XCAFDimTolObjects_GeomToleranceObjectEx>(theObj))
+  {
+    aTol->SetPresentationType(theType);
+  }
+}
+} // namespace
 
 namespace
 {
@@ -3518,7 +3544,35 @@ bool readPMIPresentation(const occ::handle<Standard_Transient>&       thePresent
                          occ::handle<TCollection_HAsciiString>&       thePresentName,
                          Bnd_Box&                                     theBox,
                          const StepData_Factors&                      theLocalFactors,
-                         occ::handle<TCollection_HAsciiString>*       thePresentType = nullptr)
+                         occ::handle<TCollection_HAsciiString>*       thePresentType);
+
+//! The one above with no presentation type asked for: upstream's signature, kept for binaries built against upstream OCCT (ABI; tests/fork/abi)
+bool readPMIPresentation(const occ::handle<Standard_Transient>&       thePresentEntity,
+                         const occ::handle<XSControl_TransferReader>& theTR,
+                         const double                                 theFact,
+                         TopoDS_Shape&                                thePresentation,
+                         occ::handle<TCollection_HAsciiString>&       thePresentName,
+                         Bnd_Box&                                     theBox,
+                         const StepData_Factors&                      theLocalFactors)
+{
+  return readPMIPresentation(thePresentEntity,
+                             theTR,
+                             theFact,
+                             thePresentation,
+                             thePresentName,
+                             theBox,
+                             theLocalFactors,
+                             nullptr);
+}
+
+bool readPMIPresentation(const occ::handle<Standard_Transient>&       thePresentEntity,
+                         const occ::handle<XSControl_TransferReader>& theTR,
+                         const double                                 theFact,
+                         TopoDS_Shape&                                thePresentation,
+                         occ::handle<TCollection_HAsciiString>&       thePresentName,
+                         Bnd_Box&                                     theBox,
+                         const StepData_Factors&                      theLocalFactors,
+                         occ::handle<TCollection_HAsciiString>*       thePresentType)
 {
   if (thePresentEntity.IsNull())
   {
@@ -3856,7 +3910,7 @@ static void readPlaceholder(const occ::handle<StepAP242_DraughtingModelItemAssoc
         occ::down_cast<XCAFDimTolObjects_DimensionObject>(theDimObject))
   {
     anObj->SetPresentation(TopoDS_Shape(), thePresentName);
-    anObj->SetPresentationType(aType);
+    setPresentationType(anObj, aType);
     if (hasPlace)
     {
       anObj->SetPlane(aPlane);
@@ -3867,7 +3921,7 @@ static void readPlaceholder(const occ::handle<StepAP242_DraughtingModelItemAssoc
              occ::down_cast<XCAFDimTolObjects_DatumObject>(theDimObject))
   {
     aDatum->SetPresentation(TopoDS_Shape(), thePresentName);
-    aDatum->SetPresentationType(aType);
+    setPresentationType(aDatum, aType);
     if (hasPlace)
     {
       aDatum->SetPlane(aPlane);
@@ -3878,7 +3932,7 @@ static void readPlaceholder(const occ::handle<StepAP242_DraughtingModelItemAssoc
              occ::down_cast<XCAFDimTolObjects_GeomToleranceObject>(theDimObject))
   {
     aTol->SetPresentation(TopoDS_Shape(), thePresentName);
-    aTol->SetPresentationType(aType);
+    setPresentationType(aTol, aType);
     if (hasPlace)
     {
       aTol->SetPlane(aPlane);
@@ -4042,7 +4096,7 @@ void readAnnotation(const occ::handle<XSControl_TransferReader>& theTR,
       occ::down_cast<XCAFDimTolObjects_DimensionObject>(theDimObject);
     anObj->SetPointTextAttach(aPtext);
     anObj->SetPresentation(aResAnnotation, aPresentName);
-    anObj->SetPresentationType(aPresentType);
+    setPresentationType(anObj, aPresentType);
   }
   else if (theDimObject->IsKind(STANDARD_TYPE(XCAFDimTolObjects_DatumObject)))
   {
@@ -4050,7 +4104,7 @@ void readAnnotation(const occ::handle<XSControl_TransferReader>& theTR,
       occ::down_cast<XCAFDimTolObjects_DatumObject>(theDimObject);
     anObj->SetPointTextAttach(aPtext);
     anObj->SetPresentation(aResAnnotation, aPresentName);
-    anObj->SetPresentationType(aPresentType);
+    setPresentationType(anObj, aPresentType);
   }
   else if (theDimObject->IsKind(STANDARD_TYPE(XCAFDimTolObjects_GeomToleranceObject)))
   {
@@ -4058,7 +4112,7 @@ void readAnnotation(const occ::handle<XSControl_TransferReader>& theTR,
       occ::down_cast<XCAFDimTolObjects_GeomToleranceObject>(theDimObject);
     anObj->SetPointTextAttach(aPtext);
     anObj->SetPresentation(aResAnnotation, aPresentName);
-    anObj->SetPresentationType(aPresentType);
+    setPresentationType(anObj, aPresentType);
   }
 }
 
@@ -4867,7 +4921,7 @@ bool STEPCAFControl_Reader::setDatumToXCAF(
   const Interface_Graph&                        aGraph = aTP->Graph();
   occ::handle<XCAFDoc_Datum>                    aDat;
   NCollection_Sequence<TDF_Label>               aShapeLabels;
-  occ::handle<XCAFDimTolObjects_DatumObject>    aDatObj = new XCAFDimTolObjects_DatumObject();
+  occ::handle<XCAFDimTolObjects_DatumObject>    aDatObj = new XCAFDimTolObjects_DatumObjectEx();
 
   // Collect all links to shapes. The datum features themselves too: a
   // composite one is collected as its components, and is what a
@@ -4967,7 +5021,7 @@ bool STEPCAFControl_Reader::setDatumToXCAF(
     {
       continue;
     }
-    occ::handle<XCAFDimTolObjects_DatumObject> aDatTargetObj = new XCAFDimTolObjects_DatumObject();
+    occ::handle<XCAFDimTolObjects_DatumObject> aDatTargetObj = new XCAFDimTolObjects_DatumObjectEx();
     XCAFDimTolObjects_DatumTargetType          aType;
     if (!STEPCAFControl_GDTProperty::GetDatumTargetType(aDT->Description(), aType))
     {
@@ -6279,7 +6333,7 @@ static void setDimObjectToXCAF(const occ::handle<Standard_Transient>&    theEnt,
   // A size, whether a datum feature too or not
   const bool isSize = !aDimSize.IsNull() || !aSizeDF.IsNull();
 
-  aDimObj                                                = new XCAFDimTolObjects_DimensionObject();
+  aDimObj                                                = new XCAFDimTolObjects_DimensionObjectEx();
   double                                           aDim1 = -1., aDim2 = -1., aDim3 = -1.;
   bool                                             isPlusMinusTolerance = false;
   // A deviation is signed (10 -0.1/-0.3, 10 +0.3/+0.1): whether one was read is its own flag,
@@ -7038,7 +7092,7 @@ static void setGeomTolObjectToXCAF(const occ::handle<Standard_Transient>&    the
             break;
         }
       }
-      aTolObj->SetUnitBasis(aBasis, aSize, aSecond);
+      XCAFDimTolObjects_GeomToleranceObjectEx::Ensure(aTolObj)->SetUnitBasis(aBasis, aSize, aSecond);
     }
   }
   // get modifiers
@@ -8499,7 +8553,7 @@ bool STEPCAFControl_Reader::ReadGDTs(const occ::handle<XSControl_WorkSession>& t
       myGDTMap.Bind(anEnt, aGDTL);
       aDGTTool->Lock(aGDTL);
       occ::handle<XCAFDimTolObjects_DimensionObject> aDimObj =
-        new XCAFDimTolObjects_DimensionObject();
+        new XCAFDimTolObjects_DimensionObjectEx();
       occ::handle<XCAFDoc_Dimension> aDim = XCAFDoc_Dimension::Set(aGDTL);
       TCollection_AsciiString        aStr("DGT:");
       if (isCommonLabel)
@@ -8524,7 +8578,7 @@ bool STEPCAFControl_Reader::ReadGDTs(const occ::handle<XSControl_WorkSession>& t
         }
       }
       aDimObj->SetPresentation(aPresentation, aPresentName);
-      aDimObj->SetPresentationType(aPresentType);
+      setPresentationType(aDimObj, aPresentType);
       for (NCollection_Sequence<occ::handle<StepRepr_DescriptiveRepresentationItem>>::Iterator
              aWordIt(aWords);
            aWordIt.More();

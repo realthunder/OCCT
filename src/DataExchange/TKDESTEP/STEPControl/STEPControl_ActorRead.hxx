@@ -201,12 +201,18 @@ protected:
     const StepData_Factors&                       theLocalFactors,
     const Message_ProgressRange&                  theProgress);
 
+  //! The one below with axes as planes and curves read: upstream's signature, kept for binaries built against upstream OCCT (ABI; tests/fork/abi)
   occ::handle<TransferBRep_ShapeBinder> TransferEntity(
     const occ::handle<StepRepr_ConstructiveGeometryRepresentationRelationship>& theCGRR,
     const occ::handle<Transfer_TransientProcess>&                               theTP,
-    const StepData_Factors& theLocalFactors = StepData_Factors(),
-    const bool              theAxesAsPlanes = true,
-    const bool              theCurves       = true);
+    const StepData_Factors& theLocalFactors = StepData_Factors());
+
+  occ::handle<TransferBRep_ShapeBinder> TransferEntity(
+    const occ::handle<StepRepr_ConstructiveGeometryRepresentationRelationship>& theCGRR,
+    const occ::handle<Transfer_TransientProcess>&                               theTP,
+    const StepData_Factors&                                                     theLocalFactors,
+    const bool                                                                  theAxesAsPlanes,
+    const bool                                                                  theCurves);
 
   //! Transfers MechanicalDesignAndDraughtingRelationship entity
   occ::handle<TransferBRep_ShapeBinder> TransferEntity(
@@ -232,6 +238,16 @@ private:
                                NCollection_List<TopoDS_Shape>,
                                TopTools_ShapeMapHasher>& shellClosingMap);
 
+  //! The one below with no supplemental curves read: upstream's signature, kept for binaries built against upstream OCCT (ABI; tests/fork/abi)
+  Standard_EXPORT TopoDS_Shape
+    TransferRelatedSRR(const occ::handle<Transfer_TransientProcess>&     theTP,
+                       const occ::handle<StepShape_ShapeRepresentation>& theRep,
+                       const bool                                        theUseTrsf,
+                       const bool                                        theReadConstructiveGeomRR,
+                       const StepData_Factors&                           theLocalFactors,
+                       TopoDS_Compound&                                  theCund,
+                       Message_ProgressScope&                            thePS);
+
   Standard_EXPORT TopoDS_Shape
     TransferRelatedSRR(const occ::handle<Transfer_TransientProcess>&     theTP,
                        const occ::handle<StepShape_ShapeRepresentation>& theRep,
@@ -240,7 +256,7 @@ private:
                        const StepData_Factors&                           theLocalFactors,
                        TopoDS_Compound&                                  theCund,
                        Message_ProgressScope&                            thePS,
-                       const bool theReadSupplementalCurves = false);
+                       const bool theReadSupplementalCurves);
 
 private:
   StepToTopoDS_NMTool                   myNMTool;

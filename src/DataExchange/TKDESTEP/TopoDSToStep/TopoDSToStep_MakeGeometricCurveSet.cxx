@@ -44,12 +44,19 @@ TopoDSToStep_MakeGeometricCurveSet::TopoDSToStep_MakeGeometricCurveSet(
   NCollection_DataMap<TopoDS_Shape, occ::handle<Standard_Transient>, TopTools_ShapeMapHasher> aMap;
   occ::handle<StepData_StepModel> aStepModel = occ::down_cast<StepData_StepModel>(FP->Model());
   TopoDSToStep_Tool aTool(aMap, false, aStepModel->InternalParameters.WriteSurfaceCurMode);
-  TopoDSToStep_WireframeBuilder wirefB(aShape, aTool, theLocalFactors);
+  // What WireframeBuilder::Init makes, its curves by edge kept: the builder keeps only
+  // the list (its class is upstream's, ABI)
+  TopoDSToStep_WireframeBuilder wirefB;
+  NCollection_DataMap<TopoDS_Shape, occ::handle<Standard_Transient>, TopTools_ShapeMapHasher>
+    aCurves;
+  occ::handle<NCollection_HSequence<occ::handle<Standard_Transient>>> aBuilt =
+    new NCollection_HSequence<occ::handle<Standard_Transient>>();
+  const bool isBuilt = wirefB.GetTrimmedCurveFromShape(aShape, aCurves, aBuilt, theLocalFactors);
   TopoDSToStep::AddResult(FP, aTool);
   // Each curve found by its edge: its style, its layer (NIST styles and layers a sketch's
   // trimmed curves one by one, in its one curve set)
   for (NCollection_DataMap<TopoDS_Shape, occ::handle<Standard_Transient>, TopTools_ShapeMapHasher>::
-         Iterator anIter(wirefB.Curves());
+         Iterator anIter(aCurves);
        anIter.More();
        anIter.Next())
   {
@@ -62,9 +69,9 @@ TopoDSToStep_MakeGeometricCurveSet::TopoDSToStep_MakeGeometricCurveSet(
 
   occ::handle<StepShape_GeometricCurveSet> aGCSet = new StepShape_GeometricCurveSet;
   occ::handle<TCollection_HAsciiString>    empty  = new TCollection_HAsciiString("");
-  if (wirefB.IsDone())
+  if (isBuilt)
   {
-    itemList   = wirefB.Value();
+    itemList   = aBuilt;
     int nbItem = itemList->Length();
     if (nbItem > 0)
     {

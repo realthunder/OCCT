@@ -1579,6 +1579,14 @@ occ::handle<TCollection_HAsciiString> STEPCAFControl_GDTProperty::GetTolValueTyp
 //=================================================================================================
 
 occ::handle<StepVisual_TessellatedGeometricSet> STEPCAFControl_GDTProperty::GetTessellation(
+  const TopoDS_Shape& theShape)
+{
+  return GetTessellation(theShape, 1.);
+}
+
+//=================================================================================================
+
+occ::handle<StepVisual_TessellatedGeometricSet> STEPCAFControl_GDTProperty::GetTessellation(
   const TopoDS_Shape& theShape,
   const double        theLengthFactor)
 {

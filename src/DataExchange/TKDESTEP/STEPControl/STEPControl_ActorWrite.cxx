@@ -774,17 +774,21 @@ static occ::handle<StepShape_GeometricCurveSet> curveSetOf(
       {
         continue;
       }
+      // What WireframeBuilder::Init makes, its curves by edge kept: the builder keeps
+      // only the list (its class is upstream's, ABI)
+      TopoDSToStep_WireframeBuilder aBuilder;
       NCollection_DataMap<TopoDS_Shape, occ::handle<Standard_Transient>, TopTools_ShapeMapHasher>
-                        aMap;
-      TopoDSToStep_Tool aTool(aMap, false, 0);
-      TopoDSToStep_WireframeBuilder aBuilder(aChild, aTool, theLocalFactors);
-      if (!aBuilder.IsDone() || aBuilder.Value().IsNull() || aBuilder.Value()->IsEmpty())
+        aBuilt;
+      occ::handle<NCollection_HSequence<occ::handle<Standard_Transient>>> aCurves =
+        new NCollection_HSequence<occ::handle<Standard_Transient>>();
+      if (!aBuilder.GetTrimmedCurveFromShape(aChild, aBuilt, aCurves, theLocalFactors)
+          || aCurves->IsEmpty())
       {
         continue;
       }
       for (NCollection_DataMap<TopoDS_Shape,
                                occ::handle<Standard_Transient>,
-                               TopTools_ShapeMapHasher>::Iterator aCurveIter(aBuilder.Curves());
+                               TopTools_ShapeMapHasher>::Iterator aCurveIter(aBuilt);
            aCurveIter.More();
            aCurveIter.Next())
       {
@@ -793,8 +797,6 @@ static occ::handle<StepShape_GeometricCurveSet> curveSetOf(
           TopoDSToStep::AddResult(theFP, aCurveIter.Key(), aCurveIter.Value());
         }
       }
-      const occ::handle<NCollection_HSequence<occ::handle<Standard_Transient>>>& aCurves =
-        aBuilder.Value();
       if (aChild.ShapeType() == TopAbs_EDGE || aCurves->Length() == 1)
       {
         occ::handle<StepGeom_Curve> aCurve = occ::down_cast<StepGeom_Curve>(aCurves->Value(1));

@@ -8,6 +8,12 @@ set(OCCT_XCAFDimTolObjects_FILES
   XCAFDimTolObjects_DimensionObject.hxx
   XCAFDimTolObjects_GeomToleranceObject.cxx
   XCAFDimTolObjects_GeomToleranceObject.hxx
+  XCAFDimTolObjects_DatumObjectEx.cxx
+  XCAFDimTolObjects_DatumObjectEx.hxx
+  XCAFDimTolObjects_DimensionObjectEx.cxx
+  XCAFDimTolObjects_DimensionObjectEx.hxx
+  XCAFDimTolObjects_GeomToleranceObjectEx.cxx
+  XCAFDimTolObjects_GeomToleranceObjectEx.hxx
   XCAFDimTolObjects_Tool.cxx
   XCAFDimTolObjects_Tool.hxx
   XCAFDimTolObjects_DatumModifWithValue.hxx

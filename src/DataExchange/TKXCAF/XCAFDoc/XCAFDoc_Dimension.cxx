@@ -28,6 +28,7 @@
 #include <TNaming_Builder.hxx>
 #include <TopoDS.hxx>
 #include <XCAFDimTolObjects_DimensionObject.hxx>
+#include <XCAFDimTolObjects_DimensionObjectEx.hxx>
 #include <TNaming_Tool.hxx>
 #include <TDataStd_Name.hxx>
 
@@ -325,7 +326,8 @@ void XCAFDoc_Dimension::SetObject(const occ::handle<XCAFDimTolObjects_DimensionO
     }
     setString(aLPres, theObject->GetPresentationName());
     // The kind of graphic it is, as a file named it
-    occ::handle<TCollection_HAsciiString> aType = theObject->GetPresentationType();
+    occ::handle<TCollection_HAsciiString> aType =
+      XCAFDimTolObjects_DimensionObjectEx::Of(theObject)->GetPresentationType();
     if (!aType.IsNull() && aType->Length() > 0)
     {
       TDataStd_Name::Set(aLPres.FindChild(1), TCollection_ExtendedString(aType->String()));
@@ -368,7 +370,9 @@ void XCAFDoc_Dimension::SetObject(const occ::handle<XCAFDimTolObjects_DimensionO
 
 occ::handle<XCAFDimTolObjects_DimensionObject> XCAFDoc_Dimension::GetObject() const
 {
-  occ::handle<XCAFDimTolObjects_DimensionObject> anObj = new XCAFDimTolObjects_DimensionObject();
+  // The fork's fields with the base's (the base class is upstream's, ABI)
+  occ::handle<XCAFDimTolObjects_DimensionObjectEx> anObj =
+    new XCAFDimTolObjects_DimensionObjectEx();
   gp_XYZ                                         aXYZValue;
 
   anObj->SetSemanticName(getString(Label()));

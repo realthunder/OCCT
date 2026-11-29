@@ -24,6 +24,7 @@
 #include <TDataXtd_Geometry.hxx>
 #include <TDataXtd_Plane.hxx>
 #include <XCAFDimTolObjects_GeomToleranceObject.hxx>
+#include <XCAFDimTolObjects_GeomToleranceObjectEx.hxx>
 #include <TNaming_Tool.hxx>
 #include <TNaming_Builder.hxx>
 #include <TDataStd_Name.hxx>
@@ -152,13 +153,15 @@ void XCAFDoc_GeomTolerance::SetObject(
     }
   }
 
-  if (theObject->GetUnitBasis() != XCAFDimTolObjects_GeomToleranceUnitBasis_None)
+  const occ::handle<XCAFDimTolObjects_GeomToleranceObjectEx> anEx =
+    XCAFDimTolObjects_GeomToleranceObjectEx::Of(theObject);
+  if (anEx->GetUnitBasis() != XCAFDimTolObjects_GeomToleranceUnitBasis_None)
   {
-    TDataStd_Integer::Set(Label().FindChild(ChildLab_UnitBasis), theObject->GetUnitBasis());
+    TDataStd_Integer::Set(Label().FindChild(ChildLab_UnitBasis), anEx->GetUnitBasis());
     occ::handle<TDataStd_RealArray> aSizes =
       TDataStd_RealArray::Set(Label().FindChild(ChildLab_UnitSize), 1, 2);
-    aSizes->SetValue(1, theObject->GetUnitSize());
-    aSizes->SetValue(2, theObject->GetSecondUnitSize());
+    aSizes->SetValue(1, anEx->GetUnitSize());
+    aSizes->SetValue(2, anEx->GetSecondUnitSize());
   }
 
   if (theObject->GetMaxValueModifier() > 0)
@@ -303,7 +306,8 @@ void XCAFDoc_GeomTolerance::SetObject(
       TDataStd_Name::Set(aLPres, str);
     }
     // The kind of graphic it is, as a file named it
-    occ::handle<TCollection_HAsciiString> aType = theObject->GetPresentationType();
+    occ::handle<TCollection_HAsciiString> aType =
+      XCAFDimTolObjects_GeomToleranceObjectEx::Of(theObject)->GetPresentationType();
     if (!aType.IsNull() && aType->Length() > 0)
     {
       TDataStd_Name::Set(aLPres.FindChild(1), TCollection_ExtendedString(aType->String()));
@@ -322,8 +326,9 @@ void XCAFDoc_GeomTolerance::SetObject(
 
 occ::handle<XCAFDimTolObjects_GeomToleranceObject> XCAFDoc_GeomTolerance::GetObject() const
 {
-  occ::handle<XCAFDimTolObjects_GeomToleranceObject> anObj =
-    new XCAFDimTolObjects_GeomToleranceObject();
+  // The fork's fields with the base's (the base class is upstream's, ABI)
+  occ::handle<XCAFDimTolObjects_GeomToleranceObjectEx> anObj =
+    new XCAFDimTolObjects_GeomToleranceObjectEx();
 
   occ::handle<TDataStd_Name>            aSemanticNameAttr;
   occ::handle<TCollection_HAsciiString> aSemanticName;

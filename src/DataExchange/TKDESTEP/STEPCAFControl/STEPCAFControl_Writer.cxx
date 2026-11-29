@@ -276,6 +276,9 @@
 #include <TransferBRep.hxx>
 #include <TransferBRep_ShapeMapper.hxx>
 #include <XCAFDimTolObjects_DatumObject.hxx>
+#include <XCAFDimTolObjects_DatumObjectEx.hxx>
+#include <XCAFDimTolObjects_DimensionObjectEx.hxx>
+#include <XCAFDimTolObjects_GeomToleranceObjectEx.hxx>
 #include <XCAFDimTolObjects_DimensionFormVariance.hxx>
 #include <XCAFDimTolObjects_DimensionGrade.hxx>
 #include <XCAFDimTolObjects_DimensionObject.hxx>
@@ -317,6 +320,29 @@
 #include <map>
 #include <string>
 #include <vector>
+
+namespace
+{
+//! The kind of graphic presenting a datum, dimension or tolerance, kept in the fork's Ex
+//! class of each (their base classes are upstream's, ABI); none for a plain object
+occ::handle<TCollection_HAsciiString> presentationTypeOf(
+  const occ::handle<XCAFDimTolObjects_DimensionObject>& theObj)
+{
+  return XCAFDimTolObjects_DimensionObjectEx::Of(theObj)->GetPresentationType();
+}
+
+occ::handle<TCollection_HAsciiString> presentationTypeOf(
+  const occ::handle<XCAFDimTolObjects_DatumObject>& theObj)
+{
+  return XCAFDimTolObjects_DatumObjectEx::Of(theObj)->GetPresentationType();
+}
+
+occ::handle<TCollection_HAsciiString> presentationTypeOf(
+  const occ::handle<XCAFDimTolObjects_GeomToleranceObject>& theObj)
+{
+  return XCAFDimTolObjects_GeomToleranceObjectEx::Of(theObj)->GetPresentationType();
+}
+} // namespace
 
 //=======================================================================
 // function : GetLabelName
@@ -5025,6 +5051,33 @@ static occ::handle<StepShape_GeometricCurveSet> curvesOf(const TopoDS_Shape&    
 
 void STEPCAFControl_Writer::writePresentation(
   const occ::handle<XSControl_WorkSession>&    theWS,
+  const TopoDS_Shape&                          thePresentation,
+  const occ::handle<TCollection_HAsciiString>& thePrsName,
+  const bool                                   theHasSemantic,
+  const bool                                   theHasPlane,
+  const gp_Ax2&                                theAnnotationPlane,
+  const gp_Pnt&                                theTextPosition,
+  const occ::handle<Standard_Transient>&       theDimension,
+  const StepData_Factors&                      theLocalFactors)
+{
+  writePresentation(theWS,
+                    TDF_Label(),
+                    thePresentation,
+                    thePrsName,
+                    theHasSemantic,
+                    theHasPlane,
+                    theAnnotationPlane,
+                    theTextPosition,
+                    theDimension,
+                    nullptr,
+                    NCollection_Sequence<occ::handle<StepRepr_ShapeAspect>>(),
+                    theLocalFactors);
+}
+
+//=================================================================================================
+
+void STEPCAFControl_Writer::writePresentation(
+  const occ::handle<XSControl_WorkSession>&    theWS,
   const TDF_Label&                             theLabel,
   const TopoDS_Shape&                          thePresentation,
   const occ::handle<TCollection_HAsciiString>& thePrsName,
@@ -5744,7 +5797,7 @@ occ::handle<StepDimTol_Datum> STEPCAFControl_Writer::writeDatumAP242(
                     anObject->GetPlane(),
                     anObject->GetPointTextAttach(),
                     aPresented,
-                    keptOr(anObject->GetPresentationType(),
+                    keptOr(presentationTypeOf(anObject),
                            anObject->IsDatumTarget() ? "datum target" : "datum"),
                     // The geometry a target is on: its feature's shape aspects, which the
                     // faces are of, not the target, which has none. A size that is its own
@@ -6435,6 +6488,17 @@ void STEPCAFControl_Writer::writeToleranceZone(
   const occ::handle<XSControl_WorkSession>&                 theWS,
   const occ::handle<XCAFDimTolObjects_GeomToleranceObject>& theObject,
   const occ::handle<StepDimTol_GeometricTolerance>&         theEntity,
+  const occ::handle<StepRepr_RepresentationContext>&        theRC)
+{
+  writeToleranceZone(theWS, theObject, theEntity, theRC, StepData_Factors());
+}
+
+//=================================================================================================
+
+void STEPCAFControl_Writer::writeToleranceZone(
+  const occ::handle<XSControl_WorkSession>&                 theWS,
+  const occ::handle<XCAFDimTolObjects_GeomToleranceObject>& theObject,
+  const occ::handle<StepDimTol_GeometricTolerance>&         theEntity,
   const occ::handle<StepRepr_RepresentationContext>&        theRC,
   const StepData_Factors&                                   theLocalFactors)
 {
@@ -6633,7 +6697,20 @@ static occ::handle<StepDimTol_GeometricToleranceWithDatumReference> toleranceWit
 // purpose  : auxiliary (write Geometric_Tolerance entity for given shapes,
 //           label and datum system)
 //======================================================================
-occ::handle<StepDimTol_GeometricTolerance> STEPCAFControl_Writer::writeGeomTolerance(
+void STEPCAFControl_Writer::writeGeomTolerance(
+  const occ::handle<XSControl_WorkSession>&                                  theWS,
+  const NCollection_Sequence<TDF_Label>&                                     theShapeSeqL,
+  const TDF_Label&                                                           theGeomTolL,
+  const occ::handle<NCollection_HArray1<StepDimTol_DatumSystemOrReference>>& theDatumSystem,
+  const occ::handle<StepRepr_RepresentationContext>&                         theRC,
+  const StepData_Factors&                                                    theLocalFactors)
+{
+  writeGeomToleranceEx(theWS, theShapeSeqL, theGeomTolL, theDatumSystem, theRC, theLocalFactors);
+}
+
+//=================================================================================================
+
+occ::handle<StepDimTol_GeometricTolerance> STEPCAFControl_Writer::writeGeomToleranceEx(
   const occ::handle<XSControl_WorkSession>&                                  theWS,
   const NCollection_Sequence<TDF_Label>&                                     theShapeSeqL,
   const TDF_Label&                                                           theGeomTolL,
@@ -6863,8 +6940,11 @@ occ::handle<StepDimTol_GeometricTolerance> STEPCAFControl_Writer::writeGeomToler
 
   // Init and write necessary subtype of Geometric_Tolerance entity
   occ::handle<StepDimTol_GeometricTolerance> aGeomTol;
-  const XCAFDimTolObjects_GeomToleranceUnitBasis aUnitBasis = anObject->GetUnitBasis();
-  if (aUnitBasis != XCAFDimTolObjects_GeomToleranceUnitBasis_None && anObject->GetUnitSize() > 0.
+  // Kept in the fork's Ex class (the base class is upstream's, ABI)
+  const occ::handle<XCAFDimTolObjects_GeomToleranceObjectEx> anUnits =
+    XCAFDimTolObjects_GeomToleranceObjectEx::Of(anObject);
+  const XCAFDimTolObjects_GeomToleranceUnitBasis aUnitBasis = anUnits->GetUnitBasis();
+  if (aUnitBasis != XCAFDimTolObjects_GeomToleranceUnitBasis_None && anUnits->GetUnitSize() > 0.
       && !isWithModif && !isWithDatRef)
   {
     // Per unit length or area: Geometric_Tolerance & Geometric_Tolerance_With_Defined_Unit
@@ -6883,7 +6963,7 @@ occ::handle<StepDimTol_GeometricTolerance> STEPCAFControl_Writer::writeGeomToler
       new StepDimTol_GeoTolAndGeoTolWthDefUnit();
     aResult->Init(aName, aDescription, aLMWU, aGTTarget);
     aResult->SetToleranceType(aType);
-    aResult->SetUnitSize(aLength(anObject->GetUnitSize()));
+    aResult->SetUnitSize(aLength(anUnits->GetUnitSize()));
     if (aUnitBasis != XCAFDimTolObjects_GeomToleranceUnitBasis_Length)
     {
       aResult->SetPerArea(true);
@@ -6893,9 +6973,9 @@ occ::handle<StepDimTol_GeometricTolerance> STEPCAFControl_Writer::writeGeomToler
                              ? StepDimTol_Rectangular
                              : StepDimTol_Square);
       if (aUnitBasis == XCAFDimTolObjects_GeomToleranceUnitBasis_Rectangle
-          && anObject->GetSecondUnitSize() > 0.)
+          && anUnits->GetSecondUnitSize() > 0.)
       {
-        aResult->SetSecondUnitSize(aLength(anObject->GetSecondUnitSize()));
+        aResult->SetSecondUnitSize(aLength(anUnits->GetSecondUnitSize()));
       }
     }
     aGeomTol = aResult;
@@ -6988,7 +7068,7 @@ occ::handle<StepDimTol_GeometricTolerance> STEPCAFControl_Writer::writeGeomToler
                     anObject->GetPlane(),
                     anObject->GetPointTextAttach(),
                     aGeomTol,
-                    keptOr(anObject->GetPresentationType(), presentedType(anObject->GetType())),
+                    keptOr(presentationTypeOf(anObject), presentedType(anObject->GetType())),
                     shapeAspects(aMainSA),
                     theLocalFactors);
   return aGeomTol;
@@ -9589,7 +9669,7 @@ bool STEPCAFControl_Writer::writeDGTsAP242(const occ::handle<XSControl_WorkSessi
                         anObject->GetPlane(),
                         anObject->GetPointTextAttach(),
                         aText.IsNull() ? occ::handle<Standard_Transient>(aSA) : aText,
-                        keptOr(anObject->GetPresentationType(), "note"),
+                        keptOr(presentationTypeOf(anObject), "note"),
                         NCollection_Sequence<occ::handle<StepRepr_ShapeAspect>>(),
                         theLocalFactors,
                         onNothing);
@@ -9735,7 +9815,7 @@ bool STEPCAFControl_Writer::writeDGTsAP242(const occ::handle<XSControl_WorkSessi
                         anObject->GetPlane(),
                         anObject->GetPointTextAttach(),
                         aText.IsNull() ? occ::handle<Standard_Transient>(aFirstSA) : aText,
-                        keptOr(anObject->GetPresentationType(), "note"),
+                        keptOr(presentationTypeOf(anObject), "note"),
                         aText.IsNull() ? NCollection_Sequence<occ::handle<StepRepr_ShapeAspect>>()
                                        : shapeAspects(aFirstSA),
                         theLocalFactors,
@@ -9871,7 +9951,7 @@ bool STEPCAFControl_Writer::writeDGTsAP242(const occ::handle<XSControl_WorkSessi
                       anObject->GetPlane(),
                       anObject->GetPointTextAttach(),
                       aDimension.Value(),
-                      keptOr(anObject->GetPresentationType(),
+                      keptOr(presentationTypeOf(anObject),
                              presentedType(anObject->GetType())),
                       aDimGeometry,
                       theLocalFactors);
@@ -9923,7 +10003,7 @@ bool STEPCAFControl_Writer::writeDGTsAP242(const occ::handle<XSControl_WorkSessi
       aDatumSystem = WriteDatumSystem(theWS, aGeomTolL, aDatumSeq, aDatumMap, aRC, theLocalFactors);
     }
     occ::handle<StepDimTol_GeometricTolerance> aTol =
-      writeGeomTolerance(theWS, aFirstShapeL, aGeomTolL, aDatumSystem, aRC, theLocalFactors);
+      writeGeomToleranceEx(theWS, aFirstShapeL, aGeomTolL, aDatumSystem, aRC, theLocalFactors);
     if (!aTol.IsNull())
     {
       aWrittenTols.Bind(aGeomTolL, aTol);
