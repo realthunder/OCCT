@@ -67,6 +67,43 @@ public:
 
   Standard_EXPORT void Degenerated(const bool S);
 
+  //! What BRepTools::IsPCurveOmittable answered for the representation
+  //! theCR of this edge, an Immutable one (realthunder): -1 not asked yet
+  //! (or not one of the first eight representations of the edge), 0 no,
+  //! 1 yes. The answer is derived from geometry and a tolerance the flag
+  //! freezes, and a writer asked again on every save is spared the
+  //! projection. Kept in bits of the edge's flags that upstream leaves
+  //! unused, two for a representation by its place in the list, with a
+  //! fingerprint of the list they were taken from (the representations,
+  //! their curves, surfaces and locations, the tolerance): an answer is
+  //! given only while the list still has it, so one taken before the edge
+  //! was thawed and changed is not given after. The classes keep upstream's
+  //! size, which a member of the representation did not (tests/fork/abi).
+  //! A new edge starts unasked.
+  //!
+  //! Eight, because a meshed edge has more than its curve and two pcurves:
+  //! a polygon on each face's triangulation, sometimes a 3D polygon -- five
+  //! or six is ordinary, and the builder appends them after the curves. A
+  //! representation past the eighth place is not kept and is computed each
+  //! time; never answered from another's place. The mesher appending a
+  //! polygon to a frozen edge changes the fingerprint: the answers are
+  //! computed once more after it. Not seen by the fingerprint, which is of
+  //! addresses: a curve or surface object edited in place under a frozen
+  //! edge, which the freeze forbids.
+  Standard_EXPORT int PCurveOmittable(const occ::handle<BRep_CurveRepresentation>& theCR) const;
+
+  //! Records the answer, for an Immutable edge only (see above). Written by
+  //! whichever thread asks first; every one computes the same.
+  Standard_EXPORT void PCurveOmittable(const occ::handle<BRep_CurveRepresentation>& theCR,
+                                       const bool theOmittable) const;
+
+  //! Drops every answer kept (see above). An edge that is not Immutable
+  //! keeps none: BRepTools::IsPCurveOmittable calls this when it is asked of
+  //! one, so that an edge frozen, asked, thawed in place and changed -- its
+  //! list of representations is open to any caller (ChangeCurves) -- does
+  //! not bring answers of the list it had into its next freeze.
+  Standard_EXPORT void ForgetPCurveOmittable() const;
+
   const NCollection_List<occ::handle<BRep_CurveRepresentation>>& Curves() const;
 
   NCollection_List<occ::handle<BRep_CurveRepresentation>>& ChangeCurves();
@@ -81,7 +118,7 @@ public:
 
 private:
   double                                                  myTolerance;
-  int                                                     myFlags;
+  mutable int                                             myFlags;
   NCollection_List<occ::handle<BRep_CurveRepresentation>> myCurves;
 };
 

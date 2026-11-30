@@ -390,21 +390,28 @@ bool BRepTools::IsPCurveOmittable(const TopoDS_Edge&                           t
   {
     return false;
   }
-  // An Immutable edge's answer cannot change (BRep_CurveRepresentation::
-  // PCurveOmittable): a writer called on every save of an unchanged shape
+  // An Immutable edge's answer cannot change (BRep_TEdge::PCurveOmittable,
+  // where it is kept): a writer called on every save of an unchanged shape
   // projects each planar pcurve once, not once per save (realthunder; fcad
   // docs/TransactionLog.md sec 38.19).
-  if (!theEdge.Immutable())
+  // An edge that is not Immutable keeps no answer, and forgets what it kept
+  // while it was.
+  const BRep_TEdge* aTE = dynamic_cast<const BRep_TEdge*>(theEdge.TShape().get());
+  if (aTE == nullptr || !theEdge.Immutable())
   {
+    if (aTE != nullptr)
+    {
+      aTE->ForgetPCurveOmittable();
+    }
     return pcurveOmittable(theEdge, theCR);
   }
-  const int8_t aKnown = theCR->PCurveOmittable();
+  const int aKnown = aTE->PCurveOmittable(theCR);
   if (aKnown >= 0)
   {
     return aKnown != 0;
   }
   const bool anAnswer = pcurveOmittable(theEdge, theCR);
-  theCR->PCurveOmittable(anAnswer);
+  aTE->PCurveOmittable(theCR, anAnswer);
   return anAnswer;
 }
 

@@ -40,6 +40,12 @@
 #include <gtest/gtest.h>
 
 #include <sstream>
+#include <cstddef>
+#include <TopoDS_TEdge.hxx>
+#include <TopLoc_Location.hxx>
+#include <Standard_Transient.hxx>
+#include <NCollection_List.hxx>
+#include <Geom2d_Curve.hxx>
 #include <vector>
 
 namespace
@@ -263,8 +269,36 @@ TEST(BRepTools_OmitPCurve, RefusesNonPCurve)
   }
 }
 
-// An Immutable edge's answer is kept on the representation and given again
-// unasked; a mutable edge's is never kept, since its geometry may change.
+// The classes keep upstream's size (tests/fork/abi): a client built against
+// upstream's headers holds or derives them at these sizes, with either ABI --
+// the Itanium one, which puts a derived class's member into its base's tail
+// padding, and MSVC's, which does not. The answer kept below is in bits of
+// BRep_TEdge's flags that upstream leaves unused, not in a member.
+namespace
+{
+struct LocationProbe : public BRep_CurveRepresentation
+{
+  static size_t Offset() { return offsetof(LocationProbe, myLocation); }
+};
+struct TEdgeLike : public TopoDS_TEdge
+{
+  double                                                  myTolerance;
+  int                                                     myFlags;
+  NCollection_List<occ::handle<BRep_CurveRepresentation>> myCurves;
+};
+} // namespace
+static_assert(sizeof(BRep_CurveRepresentation) == sizeof(Standard_Transient) + sizeof(TopLoc_Location),
+              "BRep_CurveRepresentation is upstream's: a Standard_Transient and a location");
+static_assert(sizeof(BRep_TEdge) == sizeof(TEdgeLike), "BRep_TEdge has upstream's three members");
+
+TEST(BRepTools_OmitPCurve, RepresentationKeepsUpstreamsLayout)
+{
+  EXPECT_EQ(LocationProbe::Offset(), sizeof(Standard_Transient));
+}
+
+// An Immutable edge's answer is kept on the edge, for the representation by
+// its place in the edge's list, and given again unasked; a mutable edge's is
+// never kept, since its geometry may change.
 TEST(BRepTools_OmitPCurve, ImmutableEdgeKeepsItsAnswer)
 {
   const TopoDS_Shape aBox = BRepPrimAPI_MakeBox(10., 10., 10.).Shape();
@@ -288,7 +322,7 @@ TEST(BRepTools_OmitPCurve, ImmutableEdgeKeepsItsAnswer)
   for (const auto& aRep : aPCurves)
   {
     EXPECT_TRUE(BRepTools::IsPCurveOmittable(anEdge, aRep));
-    EXPECT_EQ(aRep->PCurveOmittable(), -1);
+    EXPECT_EQ(aTE->PCurveOmittable(aRep), -1);
   }
 
   // Immutable: kept, and what is kept is what is given.
@@ -297,14 +331,71 @@ TEST(BRepTools_OmitPCurve, ImmutableEdgeKeepsItsAnswer)
   {
     const bool anAnswer = BRepTools::IsPCurveOmittable(anEdge, aRep);
     EXPECT_TRUE(anAnswer);
-    EXPECT_EQ(aRep->PCurveOmittable(), 1);
+    EXPECT_EQ(aTE->PCurveOmittable(aRep), 1);
     EXPECT_EQ(BRepTools::IsPCurveOmittable(anEdge, aRep), anAnswer);
   }
 
-  // A recorded answer is the one given: set it otherwise and it is believed.
-  aPCurves.front()->PCurveOmittable(false);
+  // A recorded answer is the one given: set it otherwise and it is believed,
+  // and the other representations' answers stay.
+  aTE->PCurveOmittable(aPCurves.front(), false);
   EXPECT_FALSE(BRepTools::IsPCurveOmittable(anEdge, aPCurves.front()));
+  if (aPCurves.size() > 1)
+  {
+    EXPECT_EQ(aTE->PCurveOmittable(aPCurves.back()), 1);
+  }
 
-  // A copy of a representation starts unasked.
-  EXPECT_EQ(aPCurves.front()->Copy()->PCurveOmittable(), -1);
+  // Upstream's flags are where they were.
+  EXPECT_TRUE(aTE->SameParameter());
+  EXPECT_FALSE(aTE->Degenerated());
+
+  // A representation that is not the edge's has no answer, and a new edge
+  // starts unasked.
+  EXPECT_EQ(aTE->PCurveOmittable(aPCurves.front()->Copy()), -1);
+  occ::handle<BRep_TEdge> aCopy = occ::down_cast<BRep_TEdge>(aTE->EmptyCopy());
+  for (NCollection_List<occ::handle<BRep_CurveRepresentation>>::Iterator anIt(aCopy->Curves());
+       anIt.More();
+       anIt.Next())
+  {
+    EXPECT_EQ(aCopy->PCurveOmittable(anIt.Value()), -1);
+  }
+
+  // The answers are of the list they were taken from: the list changed --
+  // without a thaw, without a question in between -- they are not given.
+  {
+    const occ::handle<BRep_CurveRepresentation> aLast = aPCurves.back();
+    ASSERT_EQ(aTE->PCurveOmittable(aLast), 1);
+    // a representation's curve replaced in it
+    const occ::handle<Geom2d_Curve> aWas = aLast->PCurve();
+    aLast->PCurve(occ::down_cast<Geom2d_Curve>(aWas->Copy()));
+    EXPECT_EQ(aTE->PCurveOmittable(aLast), -1);
+    aLast->PCurve(aWas);
+    EXPECT_EQ(aTE->PCurveOmittable(aLast), 1);
+    // a representation added to the list, and taken out again
+    aTE->ChangeCurves().Append(aLast->Copy());
+    EXPECT_EQ(aTE->PCurveOmittable(aLast), -1);
+    // asked again, the answer is of the list as it is now
+    EXPECT_TRUE(BRepTools::IsPCurveOmittable(anEdge, aLast));
+    EXPECT_EQ(aTE->PCurveOmittable(aLast), 1);
+    // thawed, changed and frozen again with no question in between: the
+    // tolerance is part of what an answer depends on
+    anEdge.TShape()->Immutable(false);
+    aTE->Tolerance(aTE->Tolerance() * 2.);
+    anEdge.TShape()->Immutable(true);
+    EXPECT_EQ(aTE->PCurveOmittable(aLast), -1);
+    BRepTools::IsPCurveOmittable(anEdge, aLast);
+    EXPECT_GE(aTE->PCurveOmittable(aLast), 0);
+  }
+
+  // Thawed in place and asked: what was kept is forgotten, not carried into
+  // the next freeze.
+  anEdge.TShape()->Immutable(false);
+  EXPECT_EQ(aTE->PCurveOmittable(aPCurves.back()), 1);
+  BRepTools::IsPCurveOmittable(anEdge, aPCurves.back());
+  EXPECT_EQ(aTE->PCurveOmittable(aPCurves.back()), -1);
+  EXPECT_TRUE(aTE->SameParameter());
+
+  // A flag of the edge that changes drops what was kept.
+  aTE->PCurveOmittable(aPCurves.back(), true);
+  aTE->SameRange(!aTE->SameRange());
+  EXPECT_EQ(aTE->PCurveOmittable(aPCurves.back()), -1);
 }
