@@ -164,7 +164,8 @@ public:
       for (int i = 0; i < N; i++)
       {
         int nb = 0;
-        for (int j = 0; IndUV[i][j] != -1 && j < nbUV[i]; j++, nb++)
+        // The bound first: a full row has no -1 to stop at.
+        for (int j = 0; j < nbUV[i] && IndUV[i][j] != -1; j++, nb++)
           ;
         if (nb > StNbMax)
           StNbMax = nb;
@@ -298,7 +299,9 @@ public:
     {
       TriOk   = true;
       int im1 = 0;
-      for (i = 1; IndUV[i0][i] != -1 && i < nbUV[i0]; i++, im1++)
+      // The bound first: a row whose last slot was just filled has no -1
+      // to stop at, and IndUV[i0][nbUV[i0]] is one int past its malloc.
+      for (i = 1; i < nbUV[i0] && IndUV[i0][i] != -1; i++, im1++)
       {
         if (IndUV[i0][i] > IndUV[i0][im1])
         {
