@@ -27,6 +27,7 @@
 #include <BRepFill_EdgeFaceAndOrder.hxx>
 #include <BRepFill_FaceAndOrder.hxx>
 #include <BRepLib.hxx>
+#include <BRepLib_CheckCurveOnSurface.hxx>
 #include <BRepLib_MakeVertex.hxx>
 #include <BRepLib_MakeEdge.hxx>
 #include <BRepLib_MakeFace.hxx>
@@ -53,6 +54,7 @@
 #include <NCollection_Sequence.hxx>
 #include <gp_XY.hxx>
 #include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
@@ -788,6 +790,42 @@ void BRepFill_Filling::Build()
   TopoDS_Wire FinalWire = WireFromList(FinalEdges);
 
   myFace = BRepLib_MakeFace(Surface, FinalWire);
+
+  // Each new edge carries dmax, the plate's error before the approximation,
+  // and SameParameter raises it only as far as its sampling sees, which can
+  // fall short of how far the pcurve on the approximated surface strays:
+  // BOP's check then reports InvalidCurveOnSurface. Measure each edge as that
+  // check does (a seam in both orientations: one run measures one of its two
+  // pcurves only), and raise an edge at or above its tolerance to the distance
+  // with a margin a BRep text round trip cannot eat; the vertices follow. An
+  // edge within its tolerance is left as it is.
+  bool isRaised = false;
+  for (TopExp_Explorer anExp(myFace, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Edge& anEdge   = TopoDS::Edge(anExp.Current());
+    const int          aNbRuns  = BRep_Tool::IsClosed(anEdge, myFace) ? 2 : 1;
+    double             aMaxDist = -1.0;
+    for (int anOri = 0; anOri < aNbRuns; ++anOri)
+    {
+      BRepLib_CheckCurveOnSurface aCheck(anOri == 0 ? anEdge : TopoDS::Edge(anEdge.Reversed()),
+                                         myFace);
+      aCheck.Perform();
+      if (aCheck.IsDone())
+      {
+        aMaxDist = std::max(aMaxDist, aCheck.MaxDistance());
+      }
+    }
+    if (aMaxDist < 0.0 || aMaxDist < BRep_Tool::Tolerance(anEdge) * (1.0 - 1.e-6))
+    {
+      continue;
+    }
+    BB.UpdateEdge(anEdge, aMaxDist * 1.05 + 1.e-9);
+    isRaised = true;
+  }
+  if (isRaised)
+  {
+    BRepLib::UpdateTolerances(myFace, false);
+  }
 }
 
 //=================================================================================================
