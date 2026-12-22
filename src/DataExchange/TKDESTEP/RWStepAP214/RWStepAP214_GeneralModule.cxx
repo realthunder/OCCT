@@ -821,6 +821,7 @@
 #include <StepRepr_RepresentationReference.hxx>
 #include <StepRepr_RepresentationRelationship.hxx>
 #include <StepRepr_ReprItemAndLengthMeasureWithUnit.hxx>
+#include "../RWStepRepr/RWStepRepr_RWReprItemAndLengthMeasureWithUnit.pxx"
 #include <StepRepr_ShapeAspect.hxx>
 #include <StepRepr_ShapeAspectDerivingRelationship.hxx>
 #include <StepRepr_ShapeAspectRelationship.hxx>
@@ -1197,8 +1198,11 @@ IMPLEMENT_STANDARD_RTTIEXT(RWStepAP214_GeneralModule, StepData_GeneralModule)
 #include <StepDimTol_DatumSystem.hxx>
 #include <StepDimTol_GeneralDatumReference.hxx>
 #include <StepRepr_ReprItemAndPlaneAngleMeasureWithUnit.hxx>
+#include "../RWStepRepr/RWStepRepr_RWReprItemAndPlaneAngleMeasureWithUnit.pxx"
 #include <StepRepr_ReprItemAndLengthMeasureWithUnitAndQRI.hxx>
+#include "../RWStepRepr/RWStepRepr_RWReprItemAndLengthMeasureWithUnitAndQRI.pxx"
 #include <StepRepr_ReprItemAndPlaneAngleMeasureWithUnitAndQRI.hxx>
+#include "../RWStepRepr/RWStepRepr_RWReprItemAndPlaneAngleMeasureWithUnitAndQRI.pxx"
 #include <StepDimTol_GeoTolAndGeoTolWthDatRefAndUneqDisGeoTol.hxx>
 #include <StepRepr_CompGroupShAspAndCompShAspAndDatumFeatAndShAsp.hxx>
 #include <StepRepr_CompShAspAndDatumFeatAndShAsp.hxx>
@@ -4374,6 +4378,12 @@ void RWStepAP214_GeneralModule::FillSharedCase(const int                        
       tool.Share(anent, iter);
     }
     break;
+    case 635: {
+      DeclareAndCast(StepRepr_ReprItemAndLengthMeasureWithUnit, anent, ent);
+      RWStepRepr_RWReprItemAndLengthMeasureWithUnit tool;
+      tool.Share(anent, iter);
+    }
+    break;
     case 636: {
       DeclareAndCast(StepDimTol_GeoTolAndGeoTolWthDatRefAndModGeoTolAndPosTol, anent, ent);
       RWStepDimTol_RWGeoTolAndGeoTolWthDatRefAndModGeoTolAndPosTol tool;
@@ -4555,6 +4565,24 @@ void RWStepAP214_GeneralModule::FillSharedCase(const int                        
     case 690: {
       DeclareAndCast(StepDimTol_GeneralDatumReference, anent, ent);
       RWStepDimTol_RWGeneralDatumReference tool;
+      tool.Share(anent, iter);
+    }
+    break;
+    case 691: {
+      DeclareAndCast(StepRepr_ReprItemAndPlaneAngleMeasureWithUnit, anent, ent);
+      RWStepRepr_RWReprItemAndPlaneAngleMeasureWithUnit tool;
+      tool.Share(anent, iter);
+    }
+    break;
+    case 692: {
+      DeclareAndCast(StepRepr_ReprItemAndLengthMeasureWithUnitAndQRI, anent, ent);
+      RWStepRepr_RWReprItemAndLengthMeasureWithUnitAndQRI tool;
+      tool.Share(anent, iter);
+    }
+    break;
+    case 693: {
+      DeclareAndCast(StepRepr_ReprItemAndPlaneAngleMeasureWithUnitAndQRI, anent, ent);
+      RWStepRepr_RWReprItemAndPlaneAngleMeasureWithUnitAndQRI tool;
       tool.Share(anent, iter);
     }
     break;

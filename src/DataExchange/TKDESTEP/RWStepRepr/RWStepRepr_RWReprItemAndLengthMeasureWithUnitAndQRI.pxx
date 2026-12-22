@@ -25,6 +25,7 @@ class StepData_StepReaderData;
 class Interface_Check;
 class StepRepr_ReprItemAndLengthMeasureWithUnitAndQRI;
 class StepData_StepWriter;
+class Interface_EntityIterator;
 
 //! Read & Write Module for ReprItemAndLengthMeasureWithUnitAndQRI
 class RWStepRepr_RWReprItemAndLengthMeasureWithUnitAndQRI
@@ -43,5 +44,9 @@ public:
   Standard_HIDDEN void WriteStep(
     StepData_StepWriter&                                                SW,
     const occ::handle<StepRepr_ReprItemAndLengthMeasureWithUnitAndQRI>& ent) const;
+
+  Standard_HIDDEN void Share(
+    const occ::handle<StepRepr_ReprItemAndLengthMeasureWithUnitAndQRI>& ent,
+    Interface_EntityIterator&                                           iter) const;
 };
 #endif // _RWStepRepr_RWReprItemAndLengthMeasureWithUnitAndQRI_HeaderFile

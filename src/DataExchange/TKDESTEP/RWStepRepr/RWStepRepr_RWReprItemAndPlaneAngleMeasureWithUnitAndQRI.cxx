@@ -14,6 +14,7 @@
 // commercial license or contractual agreement.
 
 #include <Interface_Check.hxx>
+#include <Interface_EntityIterator.hxx>
 #include "RWStepRepr_RWReprItemAndPlaneAngleMeasureWithUnitAndQRI.pxx"
 #include <StepBasic_MeasureValueMember.hxx>
 #include <StepBasic_MeasureWithUnit.hxx>
@@ -114,4 +115,26 @@ void RWStepRepr_RWReprItemAndPlaneAngleMeasureWithUnitAndQRI::WriteStep(
   SW.CloseSub();
   SW.StartEntity("REPRESENTATION_ITEM");
   SW.Send(ent->Name());
+}
+
+//=================================================================================================
+
+void RWStepRepr_RWReprItemAndPlaneAngleMeasureWithUnitAndQRI::Share(
+  const occ::handle<StepRepr_ReprItemAndPlaneAngleMeasureWithUnitAndQRI>& ent,
+  Interface_EntityIterator&                                               iter) const
+{
+  // Not always the context's unit: an angle's degree is made for its measure
+  if (!ent->GetMeasureWithUnit().IsNull())
+  {
+    iter.AddItem(ent->GetMeasureWithUnit()->UnitComponent().Value());
+  }
+  const occ::handle<StepShape_QualifiedRepresentationItem> aQRI =
+    ent->GetQualifiedRepresentationItem();
+  if (!aQRI.IsNull() && !aQRI->Qualifiers().IsNull())
+  {
+    for (int i = 1; i <= aQRI->NbQualifiers(); i++)
+    {
+      iter.AddItem(aQRI->QualifiersValue(i).Value());
+    }
+  }
 }

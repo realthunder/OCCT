@@ -12,6 +12,7 @@
 // commercial license or contractual agreement.
 
 #include <Interface_Check.hxx>
+#include <Interface_EntityIterator.hxx>
 #include "RWStepRepr_RWReprItemAndLengthMeasureWithUnit.pxx"
 #include <StepBasic_MeasureValueMember.hxx>
 #include <StepBasic_MeasureWithUnit.hxx>
@@ -76,4 +77,16 @@ void RWStepRepr_RWReprItemAndLengthMeasureWithUnit::WriteStep(
   SW.Send(ent->GetMeasureWithUnit()->UnitComponent().Value());
   SW.StartEntity("REPRESENTATION_ITEM");
   SW.Send(ent->Name());
+}
+
+//=================================================================================================
+
+void RWStepRepr_RWReprItemAndLengthMeasureWithUnit::Share(
+  const occ::handle<StepRepr_ReprItemAndLengthMeasureWithUnit>& ent,
+  Interface_EntityIterator&                                     iter) const
+{
+  if (!ent->GetMeasureWithUnit().IsNull())
+  {
+    iter.AddItem(ent->GetMeasureWithUnit()->UnitComponent().Value());
+  }
 }

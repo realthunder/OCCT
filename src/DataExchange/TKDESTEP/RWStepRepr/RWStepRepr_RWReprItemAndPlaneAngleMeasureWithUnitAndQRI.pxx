@@ -25,6 +25,7 @@ class StepData_StepReaderData;
 class Interface_Check;
 class StepRepr_ReprItemAndPlaneAngleMeasureWithUnitAndQRI;
 class StepData_StepWriter;
+class Interface_EntityIterator;
 
 //! Read & Write Module for ReprItemAndPlaneAngleMeasureWithUnitAndQRI
 class RWStepRepr_RWReprItemAndPlaneAngleMeasureWithUnitAndQRI
@@ -43,5 +44,9 @@ public:
   Standard_HIDDEN void WriteStep(
     StepData_StepWriter&                                                    SW,
     const occ::handle<StepRepr_ReprItemAndPlaneAngleMeasureWithUnitAndQRI>& ent) const;
+
+  Standard_HIDDEN void Share(
+    const occ::handle<StepRepr_ReprItemAndPlaneAngleMeasureWithUnitAndQRI>& ent,
+    Interface_EntityIterator&                                               iter) const;
 };
 #endif // _RWStepRepr_RWReprItemAndPlaneAngleMeasureWithUnitAndQRI_HeaderFile

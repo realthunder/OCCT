@@ -14,6 +14,7 @@
 // commercial license or contractual agreement.
 
 #include <Interface_Check.hxx>
+#include <Interface_EntityIterator.hxx>
 #include "RWStepRepr_RWReprItemAndPlaneAngleMeasureWithUnit.pxx"
 #include <StepBasic_MeasureValueMember.hxx>
 #include <StepBasic_MeasureWithUnit.hxx>
@@ -78,4 +79,17 @@ void RWStepRepr_RWReprItemAndPlaneAngleMeasureWithUnit::WriteStep(
   SW.StartEntity("PLANE_ANGLE_MEASURE_WITH_UNIT");
   SW.StartEntity("REPRESENTATION_ITEM");
   SW.Send(ent->Name());
+}
+
+//=================================================================================================
+
+void RWStepRepr_RWReprItemAndPlaneAngleMeasureWithUnit::Share(
+  const occ::handle<StepRepr_ReprItemAndPlaneAngleMeasureWithUnit>& ent,
+  Interface_EntityIterator&                                         iter) const
+{
+  // Not always the context's unit: an angle's degree is made for its measure
+  if (!ent->GetMeasureWithUnit().IsNull())
+  {
+    iter.AddItem(ent->GetMeasureWithUnit()->UnitComponent().Value());
+  }
 }
