@@ -11,6 +11,12 @@
 // Alternatively, this file may be used under the terms of Open CASCADE
 // commercial license or contractual agreement.
 
+// Delabella itself, to call it without the kernel round it: TKMesh does not
+// export it. It comes first, with the header its interface needs.
+#include <cstdio>
+
+#include "../BRepMesh/delabella.cpp"
+
 #include "../BRepMesh/delabella_sign.pxx"
 
 #include <BRepAdaptor_Surface.hxx>
@@ -231,4 +237,37 @@ TEST(BRepMesh_DelabellaTest, NoFaceSeenEndsNothing)
                                     {30.28807989795355, 48.61576043534775, 4.926546140123725},
                                     {51.24114697949248, 53.96068053559249, 3.5346241887152168}};
   checkArea(makePlate(76.19999999999999, 76.19999999999999, aHoles), 0.25399999999999995, 28.65);
+}
+
+// Points that are all on one circle, which BRepMesh never gives: it adds the
+// corners of a box round them. The last of them was left in the contour it was
+// to be the top over, and the program ended.
+TEST(BRepMesh_DelabellaTest, PointsAllOnOneCircle)
+{
+  // a square; and the twelve points of whole coordinates at 5 from the origin
+  const std::vector<std::vector<double>> aSets = {
+    {-0.25, -0.25, 0.25, -0.25, 0.25, 0.25, -0.25, 0.25},
+    {3, 4, 4, 3, 5, 0, 0, 5, -3, 4, -4, 3, 3, -4, 4, -3, -3, -4, -4, -3, -5, 0, 0, -5}};
+  const std::vector<double> anAreas = {0.25, 74.0};
+  for (size_t aSet = 0; aSet < aSets.size(); ++aSet)
+  {
+    const std::vector<double>& aXY = aSets[aSet];
+    const int                  aNb = static_cast<int>(aXY.size() / 2);
+    IDelaBella*                aDelabella = IDelaBella::Create();
+    ASSERT_EQ(aDelabella->Triangulate(aNb, &aXY[0], &aXY[1], 2 * sizeof(double)), 3 * (aNb - 2));
+
+    int    aNbTris = 0;
+    double anArea  = 0.0;
+    for (const DelaBella_Triangle* aTri = aDelabella->GetFirstDelaunayTriangle(); aTri != nullptr;
+         aTri                           = aTri->next)
+    {
+      const DelaBella_Vertex *aP = aTri->v[0], *aQ = aTri->v[1], *aR = aTri->v[2];
+      anArea +=
+        0.5 * std::fabs((aQ->x - aP->x) * (aR->y - aP->y) - (aQ->y - aP->y) * (aR->x - aP->x));
+      ++aNbTris;
+    }
+    aDelabella->Destroy();
+    EXPECT_EQ(aNbTris, aNb - 2);
+    EXPECT_DOUBLE_EQ(anArea, anAreas[aSet]);
+  }
 }

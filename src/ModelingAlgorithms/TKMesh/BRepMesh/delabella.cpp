@@ -513,8 +513,10 @@ struct CDelaBella : IDelaBella
           return 3;
         }
 
-        // retract last point it will be added as a cone's top later
-        last = head;
+        // retract last point it will be added as a cone's top later:
+        // out of the contour, which it closed between tail and head
+        tail->next = head;
+        last       = head;
         head = (Vert*)head->next;
         i--;
       }
