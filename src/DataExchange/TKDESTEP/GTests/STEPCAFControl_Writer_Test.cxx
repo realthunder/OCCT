@@ -17,24 +17,33 @@
 #include <regex>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <utility>
 
+#include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <DESTEP_Parameters.hxx>
+#include <Interface_Check.hxx>
+#include <Interface_CheckIterator.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <NCollection_Sequence.hxx>
 #include <STEPCAFControl_Reader.hxx>
 #include <STEPCAFControl_Writer.hxx>
+#include <TCollection_HAsciiString.hxx>
 #include <TDF_Label.hxx>
 #include <TDocStd_Document.hxx>
 #include <TopExp.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
+#include <Transfer_FinderProcess.hxx>
 #include <XCAFDimTolObjects_DimensionObject.hxx>
 #include <XCAFDoc_Dimension.hxx>
 #include <XCAFDoc_DimTolTool.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
+#include <XSControl_TransferWriter.hxx>
+#include <XSControl_WorkSession.hxx>
+#include <gp_Pnt.hxx>
 
 namespace
 {
@@ -239,4 +248,143 @@ TEST(STEPCAFControl_WriterTest, DamagedDimensionRecordsAreRead)
     readDimension(aDamaged, aNbRead);
     EXPECT_EQ(aNbRead, 1);
   }
+}
+
+namespace
+{
+//! Writes a box with a diameter of 12 on it and theDimension beside it, on one face or two, and
+//! reads the file back. Returns the dimensions read; null when the file is refused.
+occ::handle<TDocStd_Document> writeBesideDiameter(
+  const occ::handle<XCAFDimTolObjects_DimensionObject>& theDimension,
+  const bool                                            isOnTwo,
+  std::string&                                          theFile,
+  int&                                                  theNbWarnings,
+  NCollection_Sequence<TDF_Label>&                      theRead)
+{
+  const TopoDS_Shape aBox = BRepPrimAPI_MakeBox(10., 20., 30.).Shape();
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aFaces;
+  TopExp::MapShapes(aBox, TopAbs_FACE, aFaces);
+  occ::handle<TDocStd_Document>   aDoc       = new TDocStd_Document("BinXCAF");
+  occ::handle<XCAFDoc_ShapeTool>  aShapeTool = XCAFDoc_DocumentTool::ShapeTool(aDoc->Main());
+  occ::handle<XCAFDoc_DimTolTool> aDimTool   = XCAFDoc_DocumentTool::DimTolTool(aDoc->Main());
+  const TDF_Label                 aPart      = aShapeTool->AddShape(aBox, false);
+  const occ::handle<XCAFDimTolObjects_DimensionObject> aDiameter =
+    newDimension(XCAFDimTolObjects_DimensionType_Size_Diameter, 12.);
+  for (const occ::handle<XCAFDimTolObjects_DimensionObject>& anObject : {theDimension, aDiameter})
+  {
+    NCollection_Sequence<TDF_Label> aFirst, aSecond;
+    aFirst.Append(aShapeTool->AddSubShape(aPart, aFaces(1)));
+    if (isOnTwo && anObject == theDimension)
+    {
+      aSecond.Append(aShapeTool->AddSubShape(aPart, aFaces(3)));
+    }
+    const TDF_Label aLabel = aDimTool->AddDimension();
+    aDimTool->SetDimension(aFirst, aSecond, aLabel);
+    occ::handle<XCAFDoc_Dimension> aDimension;
+    aLabel.FindAttribute(XCAFDoc_Dimension::GetID(), aDimension);
+    aDimension->SetObject(anObject);
+  }
+
+  DESTEP_Parameters aParams;
+  aParams.WriteSchema = DESTEP_Parameters::WriteMode_StepSchema_AP242DIS;
+  STEPCAFControl_Writer aWriter;
+  aWriter.SetDimTolMode(true);
+  std::ostringstream anOut;
+  if (!aWriter.Transfer(aDoc, aParams, STEPControl_AsIs))
+  {
+    return nullptr;
+  }
+  theNbWarnings = 0;
+  Interface_CheckIterator aChecks =
+    aWriter.ChangeWriter().WS()->TransferWriter()->FinderProcess()->CheckList(false);
+  for (aChecks.Start(); aChecks.More(); aChecks.Next())
+  {
+    for (int i = 1; i <= aChecks.Value()->NbWarnings(); ++i)
+    {
+      theNbWarnings +=
+        std::string(aChecks.Value()->CWarning(i)).find("is not written") != std::string::npos;
+    }
+  }
+  if (aWriter.WriteStream(anOut) != IFSelect_RetDone)
+  {
+    return nullptr;
+  }
+  theFile = anOut.str();
+  STEPCAFControl_Reader aReader;
+  aReader.SetGDTMode(true);
+  std::istringstream            anIn(theFile);
+  occ::handle<TDocStd_Document> aReadDoc = new TDocStd_Document("BinXCAF");
+  if (aReader.ReadStream("dimensions.step", anIn) != IFSelect_RetDone
+      || !aReader.Transfer(aReadDoc))
+  {
+    return nullptr;
+  }
+  XCAFDoc_DocumentTool::DimTolTool(aReadDoc->Main())->GetDimensionLabels(theRead);
+  return aReadDoc;
+}
+
+occ::handle<XCAFDimTolObjects_DimensionObject> dimensionOf(const TDF_Label& theLabel)
+{
+  occ::handle<XCAFDoc_Dimension> aDimension;
+  return theLabel.FindAttribute(XCAFDoc_Dimension::GetID(), aDimension) ? aDimension->GetObject()
+                                                                        : nullptr;
+}
+} // namespace
+
+// A dimension that can not be written as one -- of no type and no value, as the reader keeps one
+// its file gives no value for, or a location with one shape -- is left out with a warning, and
+// the others are written: it cost the whole file, or came out as a location of 0.
+TEST(STEPCAFControl_WriterTest, DimensionThatCanNotBeWrittenIsLeftOut)
+{
+  const std::tuple<const char*, occ::handle<XCAFDimTolObjects_DimensionObject>, bool> aCases[] = {
+    {"no type, no value, one shape", new XCAFDimTolObjects_DimensionObject(), false},
+    {"no type, no value, two shapes", new XCAFDimTolObjects_DimensionObject(), true},
+    {"distance, one shape",
+     newDimension(XCAFDimTolObjects_DimensionType_Location_LinearDistance, 20.),
+     false},
+    {"angle, one shape",
+     newDimension(XCAFDimTolObjects_DimensionType_Location_Angular, 60.),
+     false}};
+  for (const auto& [aName, aDimension, isOnTwo] : aCases)
+  {
+    SCOPED_TRACE(aName);
+    std::string                         aFile;
+    int                                 aNbWarnings = 0;
+    NCollection_Sequence<TDF_Label>     aRead;
+    const occ::handle<TDocStd_Document> aDoc =
+      writeBesideDiameter(aDimension, isOnTwo, aFile, aNbWarnings, aRead);
+    EXPECT_EQ(aNbWarnings, 1);
+    ASSERT_FALSE(aDoc.IsNull());
+    ASSERT_EQ(aRead.Length(), 1);
+    EXPECT_EQ(dimensionOf(aRead(1))->GetType(), XCAFDimTolObjects_DimensionType_Size_Diameter);
+    EXPECT_NEAR(dimensionOf(aRead(1))->GetValue(), 12., 1e-9);
+  }
+}
+
+// The graphic of a dimension left out is written, as one of no dimension
+TEST(STEPCAFControl_WriterTest, GraphicOfDimensionLeftOutIsKept)
+{
+  occ::handle<XCAFDimTolObjects_DimensionObject> aDimension =
+    new XCAFDimTolObjects_DimensionObject();
+  aDimension->SetPresentation(
+    BRepBuilderAPI_MakeEdge(gp_Pnt(0., 0., 40.), gp_Pnt(9., 0., 40.)).Edge(),
+    new TCollection_HAsciiString("Linear Size.1"));
+  std::string                         aFile;
+  int                                 aNbWarnings = 0;
+  NCollection_Sequence<TDF_Label>     aRead;
+  const occ::handle<TDocStd_Document> aDoc =
+    writeBesideDiameter(aDimension, false, aFile, aNbWarnings, aRead);
+  EXPECT_EQ(aNbWarnings, 1);
+  ASSERT_FALSE(aDoc.IsNull());
+  int aNbGraphics = 0, aNbDiameters = 0;
+  for (NCollection_Sequence<TDF_Label>::Iterator anIter(aRead); anIter.More(); anIter.Next())
+  {
+    const occ::handle<XCAFDimTolObjects_DimensionObject> anObject = dimensionOf(anIter.Value());
+    aNbGraphics += anObject->GetType() == XCAFDimTolObjects_DimensionType_DimensionPresentation
+                   && !anObject->GetPresentation().IsNull();
+    aNbDiameters += anObject->GetType() == XCAFDimTolObjects_DimensionType_Size_Diameter;
+  }
+  EXPECT_EQ(aRead.Length(), 2);
+  EXPECT_EQ(aNbGraphics, 1);
+  EXPECT_EQ(aNbDiameters, 1);
 }

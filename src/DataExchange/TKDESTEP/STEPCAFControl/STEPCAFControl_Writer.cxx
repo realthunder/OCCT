@@ -263,6 +263,7 @@
 #include <TopoDS_Iterator.hxx>
 #include <Transfer_Binder.hxx>
 #include <Transfer_FinderProcess.hxx>
+#include <Transfer_TransientMapper.hxx>
 #include <Transfer_TransientListBinder.hxx>
 #include <StepRepr_MappedItem.hxx>
 #include <StepRepr_MechanicalDesignAndDraughtingRelationship.hxx>
@@ -5811,6 +5812,39 @@ occ::handle<StepDimTol_Datum> STEPCAFControl_Writer::writeDatumAP242(
   return aDatum;
 }
 
+//=================================================================================================
+
+//! A dimension without a type and without a value, as STEPCAFControl_Reader keeps one its file
+//! gives no value for (NIST CTC-01 has four): nothing of it can be written but its graphic, a
+//! value not to be made up.
+static bool isWithoutMeaning(const occ::handle<XCAFDimTolObjects_DimensionObject>& theObject)
+{
+  return theObject->GetType() == XCAFDimTolObjects_DimensionType_Location_None
+         && theObject->GetValues().IsNull();
+}
+
+//! True for a dimension between two things
+static bool isBetweenTwo(const XCAFDimTolObjects_DimensionType theType)
+{
+  return XCAFDimTolObjects_DimensionObject::IsDimensionalLocation(theType)
+         || theType == XCAFDimTolObjects_DimensionType_Location_Angular
+         || theType == XCAFDimTolObjects_DimensionType_Location_WithPath;
+}
+
+//! Tells, as a warning of the transfer, that a dimension is left out of the file
+static void warnLeftOut(const occ::handle<XSControl_WorkSession>&             theWS,
+                        const TDF_Label&                                      theLabel,
+                        const occ::handle<XCAFDimTolObjects_DimensionObject>& theObject,
+                        const char* const                                     theReason)
+{
+  TCollection_AsciiString anEntry;
+  TDF_Tool::Entry(theLabel, anEntry);
+  const TCollection_AsciiString aMessage =
+    TCollection_AsciiString("Dimension ") + anEntry + " is not written: " + theReason;
+  theWS->TransferWriter()->FinderProcess()->AddWarning(new Transfer_TransientMapper(theObject),
+                                                       aMessage.ToCString());
+}
+
 //=======================================================================
 // function : WriteDimValues
 // purpose  : auxiliary (write all data for given dimension: values,
@@ -8758,7 +8792,8 @@ int& annotationKind(GDTPresentationModel::ViewWritten& theView,
       && !aDimension->GetObject().IsNull()
       && aDimension->GetObject()->GetType() != XCAFDimTolObjects_DimensionType_CommonLabel
       && aDimension->GetObject()->GetType()
-           != XCAFDimTolObjects_DimensionType_DimensionPresentation)
+           != XCAFDimTolObjects_DimensionType_DimensionPresentation
+      && !isWithoutMeaning(aDimension->GetObject()))
   {
     return theView.Dimensions;
   }
@@ -9680,6 +9715,19 @@ bool STEPCAFControl_Writer::writeDGTsAP242(const occ::handle<XSControl_WorkSessi
       continue;
     }
 
+    const bool hasGraphic = !anObject->GetPresentation().IsNull();
+    bool       isGraphicOnly =
+      anObject->GetType() == XCAFDimTolObjects_DimensionType_DimensionPresentation;
+    if (isWithoutMeaning(anObject))
+    {
+      warnLeftOut(theWS, aDimensionL, anObject, "it has no type and no value");
+      if (!hasGraphic)
+      {
+        continue;
+      }
+      isGraphicOnly = true;
+    }
+
     // Write links with shapes
     occ::handle<StepRepr_ShapeAspect> aFirstSA, aSecondSA;
     // The composite a structure was written as already, if it was; one written so, kept
@@ -9785,7 +9833,24 @@ bool STEPCAFControl_Writer::writeDGTsAP242(const occ::handle<XSControl_WorkSessi
       }
     }
 
-    if (anObject->GetType() == XCAFDimTolObjects_DimensionType_DimensionPresentation)
+    // An entity for a dimension with one of its shapes missing makes the file one that is refused
+    // whole: such a dimension is left out, its graphic kept if it has one
+    if (!isGraphicOnly
+        && (aFirstSA.IsNull() || (isBetweenTwo(anObject->GetType()) && aSecondSA.IsNull())))
+    {
+      warnLeftOut(theWS,
+                  aDimensionL,
+                  anObject,
+                  aFirstSA.IsNull() ? "its shape is not in the file"
+                                    : "it is a location, and its second shape is not in the file");
+      if (!hasGraphic)
+      {
+        continue;
+      }
+      isGraphicOnly = true;
+    }
+
+    if (isGraphicOnly)
     {
       // On nothing, with no words: its graphic associated with nothing
       const bool onNothing = aFirstShapeL.IsEmpty() && anObject->NbDescriptions() == 0;
