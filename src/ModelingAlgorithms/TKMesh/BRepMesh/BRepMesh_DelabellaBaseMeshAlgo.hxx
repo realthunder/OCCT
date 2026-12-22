@@ -36,4 +36,12 @@ protected:
   Standard_EXPORT void buildBaseTriangulation() override;
 };
 
+//! Whether Delabella builds its hull by exact signs, so that a triangulation of
+//! points evenly spaced on circles -- a plate of holes -- is one: 1, or 0 where
+//! this build's floating point does not allow it (Delabella then makes none).
+//! A C function, looked up by name by a caller that has to run with an OCCT
+//! without it too, whose Delabella fills holes, or ends the program, where
+//! long double is no more than double.
+extern "C" Standard_EXPORT int BRepMesh_Delabella_ExactSigns();
+
 #endif

@@ -24,6 +24,7 @@
 #include <cstdarg>
 
 #include "delabella.pxx"
+#include "delabella_sign.pxx"
 
 IMPLEMENT_STANDARD_RTTIEXT(BRepMesh_DelabellaBaseMeshAlgo, BRepMesh_CustomBaseMeshAlgo)
 
@@ -57,6 +58,13 @@ static int logDelabella2Occ(void* theStream, const char* theFormat, ...)
   return 0;
 }
 } // namespace
+
+//=================================================================================================
+
+int BRepMesh_Delabella_ExactSigns()
+{
+  return delabella_sign::IsArithmeticExact() ? 1 : 0;
+}
 
 //=================================================================================================
 
@@ -133,6 +141,13 @@ void BRepMesh_DelabellaBaseMeshAlgo::buildBaseTriangulation()
                                                        &aPoints[0],
                                                        &aPoints[1],
                                                        2 * sizeof(double));
+
+    if (aVerticesNb == 0)
+    {
+      // no triangulation: the face is left failed, not half made
+      throw Standard_Failure("BRepMesh_DelabellaBaseMeshAlgo::buildBaseTriangulation: no "
+                             "triangulation of the points");
+    }
 
     if (aVerticesNb > 0)
     {

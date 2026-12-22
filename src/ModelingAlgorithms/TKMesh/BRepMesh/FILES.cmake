@@ -98,6 +98,7 @@ set(OCCT_BRepMesh_FILES
   BRepMesh_CustomBaseMeshAlgo.cxx
   BRepMesh_CustomDelaunayBaseMeshAlgo.hxx
   delabella.pxx
+  delabella_sign.pxx
   delabella.cpp
   BRepMesh_DelabellaBaseMeshAlgo.hxx
   BRepMesh_DelabellaBaseMeshAlgo.cxx

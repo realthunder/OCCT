@@ -25,7 +25,6 @@ SOFTWARE.
 
 */
 
-#include <cassert>
 #include <cstdio>
 
 // gcc 4.9 for Android doesn't have search.h
@@ -41,33 +40,23 @@ SOFTWARE.
 
 #include <algorithm>
 #include "delabella.pxx" // we just need LOG() macro
+#include "delabella_sign.pxx"
 
-// assuming BITS is max(X_BITS,Y_BITS)
+// The hull is built by signs alone: which side of a face a point is on, which
+// way three points turn, which of two points is farther out. Rounded they
+// contradict each other -- points evenly spaced on circles, a plate's holes, put
+// a great many of the sums at zero or next to it -- and the hull then folds over
+// itself, or no face of it is seen from the next point. They were taken in long
+// double, which is no more than double with MSVC and on Apple silicon. They are
+// exact now (delabella_sign.pxx), and nothing below is in long double.
 
-typedef double      Signed14;   // BITS			xy coords
-typedef double      Signed15;   // BITS + 1		vect::xy
-typedef long double Unsigned28; // 2xBITS		z coord
-typedef long double Signed29;   // 2xBITS + 1	vect::z
-typedef long double Signed31;   // 2xBITS + 3	norm::z
-typedef long double Signed45;   // 3xBITS + 3	norm::xy
-typedef long double Signed62;   // 4xBITS + 6	dot(vect,norm)
-
-/*
-// above typedefs can be used to configure delabella arithmetic types
-// in example, EXACT SOLVER (with xy coords limited to 14bits integers in range: +/-8192)
-// could be achieved with following configuration:
-
-typedef int16_t  Signed14;		// BITS			xy coords
-typedef int16_t  Signed15;		// BITS + 1		vect::xy
-typedef uint32_t Unsigned28;	// 2xBITS		z coord
-typedef int32_t  Signed29;		// 2xBITS + 1	vect::z
-typedef int32_t  Signed31;		// 2xBITS + 3	norm::z
-typedef int64_t  Signed45;		// 3xBITS + 3	norm::xy
-typedef int64_t  Signed62;		// 4xBITS + 6	dot(vect,norm)
-
-// alternatively, one could use some BigInt implementation
-// in order to expand xy range
-*/
+typedef double Signed14;   // xy coords
+typedef double Signed15;   // vect::xy
+typedef double Unsigned28; // z coord
+typedef double Signed29;   // vect::z
+typedef double Signed31;   // norm::z, in a face the sign alone, exact
+typedef double Signed45;   // norm::xy
+typedef int    Signed62;   // dot(vect,norm), the sign alone, exact
 
 static Unsigned28 s14sqr(const Signed14& s)
 {
@@ -114,6 +103,8 @@ struct CDelaBella : IDelaBella
       return d;
     }
 
+    delabella_sign::Point Pnt() const { return {x, y}; }
+
     static bool overlap(const Vert* v1, const Vert* v2) { return v1->x == v2->x && v1->y == v2->y; }
 
     bool operator<(const Vert& v) const { return u28cmp(this, &v) < 0; }
@@ -122,13 +113,9 @@ struct CDelaBella : IDelaBella
     {
       Vert* va = (Vert*)a;
       Vert* vb = (Vert*)b;
-      if (va->z < vb->z)
+      if (const int aFarther = delabella_sign::Farther(va->Pnt(), vb->Pnt()))
       {
-        return -1;
-      }
-      if (va->z > vb->z)
-      {
-        return 1;
+        return aFarther;
       }
       if (va->y < vb->y)
       {
@@ -195,15 +182,21 @@ struct CDelaBella : IDelaBella
       return nullptr;
     }
 
-    Signed62 dot(const Vert& p) const // dot
+    Signed62 dot(const Vert& p) const // dot, its sign
     {
-      Vect d = p - *(Vert*)v[0];
-      return (Signed62)n.x * d.x + (Signed62)n.y * d.y + (Signed62)n.z * d.z;
+      return delabella_sign::Side(((Vert*)v[0])->Pnt(),
+                                  ((Vert*)v[1])->Pnt(),
+                                  ((Vert*)v[2])->Pnt(),
+                                  p.Pnt());
     }
 
-    Norm cross() const // cross of diffs
+    Norm cross() const // cross of diffs, of its z the sign
     {
-      return (*(Vert*)v[1] - *(Vert*)v[0]).cross(*(Vert*)v[2] - *(Vert*)v[0]);
+      Norm c = (*(Vert*)v[1] - *(Vert*)v[0]).cross(*(Vert*)v[2] - *(Vert*)v[0]);
+      c.z    = delabella_sign::Turn(((Vert*)v[0])->Pnt(),
+                                 ((Vert*)v[1])->Pnt(),
+                                 ((Vert*)v[2])->Pnt());
+      return c;
     }
   };
 
@@ -223,6 +216,47 @@ struct CDelaBella : IDelaBella
   void* errlog_file;
 
   virtual ~CDelaBella() = default;
+
+  // The hull is not one: no triangulation. Its signs being exact it always is;
+  // this is what a wrong one comes to instead of a read outside the arrays.
+  int Broken()
+  {
+    first_dela_face = nullptr;
+    first_hull_face = nullptr;
+    first_hull_vert = nullptr;
+    if (errlog_proc)
+    {
+      errlog_proc(errlog_file, "[ERR] the hull is broken, no triangulation\n");
+    }
+    return 0;
+  }
+
+  // Whether the points and this build's arithmetic allow exact signs.
+  bool IsExact(const int points) const
+  {
+    static const bool isArithmeticExact = delabella_sign::IsArithmeticExact();
+    if (!isArithmeticExact)
+    {
+      if (errlog_proc)
+      {
+        errlog_proc(errlog_file, "[ERR] floating point is not strict in this build\n");
+      }
+      return false;
+    }
+    for (int i = 0; i < points; i++)
+    {
+      if (!delabella_sign::IsInRange(vert_alloc[i].x)
+          || !delabella_sign::IsInRange(vert_alloc[i].y))
+      {
+        if (errlog_proc)
+        {
+          errlog_proc(errlog_file, "[ERR] a point is not finite, or out of range\n");
+        }
+        return false;
+      }
+    }
+    return true;
+  }
 
   int Triangulate()
   {
@@ -361,22 +395,20 @@ struct CDelaBella : IDelaBella
     {
       Vert* v = vert_alloc + i;
 
-      // it is enough to test just 1 non-zero coord
-      // but we want also to test stability (assert)
-      // so we calc all signs...
-
-      // why not testing sign of dot prod of 2 normals?
-      // that way we'd fall into precision problems
-
-      Norm LvH = (*v - *last).cross(*head - *last);
-      bool lvh = (f.n.x > 0 && LvH.x > 0) || (f.n.x < 0 && LvH.x < 0) || (f.n.y > 0 && LvH.y > 0)
-                 || (f.n.y < 0 && LvH.y < 0) || (f.n.z > 0 && LvH.z > 0)
-                 || (f.n.z < 0 && LvH.z < 0);
-
-      Norm TvL = (*v - *tail).cross(*last - *tail);
-      bool tvl = (f.n.x > 0 && TvL.x > 0) || (f.n.x < 0 && TvL.x < 0) || (f.n.y > 0 && TvL.y > 0)
-                 || (f.n.y < 0 && TvL.y < 0) || (f.n.z > 0 && TvL.z > 0)
-                 || (f.n.z < 0 && TvL.z < 0);
+      bool lvh, tvl;
+      if (!colinear)
+      {
+        // the turns tell, exact
+        lvh = delabella_sign::Turn(last->Pnt(), v->Pnt(), head->Pnt()) == f.n.z;
+        tvl = delabella_sign::Turn(tail->Pnt(), v->Pnt(), last->Pnt()) == f.n.z;
+      }
+      else
+      {
+        const Norm LvH = (*v - *last).cross(*head - *last);
+        const Norm TvL = (*v - *tail).cross(*last - *tail);
+        lvh            = f.n.x * LvH.x > 0 || f.n.y * LvH.y > 0;
+        tvl            = f.n.x * TvL.x > 0 || f.n.y * TvL.y > 0;
+      }
 
       if (lvh && !tvl) // insert new f on top of e(2,0) = (last,head)
       {
@@ -400,8 +432,8 @@ struct CDelaBella : IDelaBella
       }
       else
       {
-        // wtf? dilithium crystals are fucked.
-        assert(0);
+        // no place in the contour for it
+        return Broken();
       }
 
       last = v;
@@ -663,6 +695,10 @@ struct CDelaBella : IDelaBella
       while (_f->dot(*_q) <= 0)
       {
         _f = _f->Next(_p);
+        if (_f == nullptr)
+        {
+          return Broken();
+        }
         if (_f == hull)
         {
           // if no visible face can be located at last vertex,
@@ -671,7 +707,10 @@ struct CDelaBella : IDelaBella
           _f = face_alloc + 2 * i - 4 - 1;
           while (_f->dot(*_q) <= 0)
           {
-            assert(_f != face_alloc); // no face is visible? you must be kidding!
+            if (_f == face_alloc) // no face is visible: not a hull
+            {
+              return Broken();
+            }
             _f--;
           }
         }
@@ -718,6 +757,10 @@ struct CDelaBella : IDelaBella
               Vert* a = fv[ab[e][0]];
               Vert* b = fv[ab[e][1]];
 
+              if (cache == nullptr)
+              {
+                return Broken();
+              }
               Face* s = Face::Alloc(&cache);
               s->v[0] = a;
               s->v[1] = b;
@@ -741,7 +784,7 @@ struct CDelaBella : IDelaBella
               }
               else
               {
-                assert(0);
+                return Broken();
               }
 
               // build silhouette needed for sewing sides in the second pass
@@ -767,7 +810,7 @@ struct CDelaBella : IDelaBella
               }
               else
               {
-                assert(0);
+                return Broken();
               }
 
               // push neighbor face, it's visible and requires processing
@@ -787,17 +830,25 @@ struct CDelaBella : IDelaBella
       Vert* entry = (Vert*)hull->v[0];
 
       Vert* pr = entry;
+      int   nb = 0;
       do
       {
         // sew pr<->nx
-        Vert* nx      = (Vert*)pr->next;
+        Vert* nx = (Vert*)pr->next;
+        if (++nb > points || nx == nullptr || nx->sew == nullptr || pr->sew == nullptr)
+        {
+          return Broken();
+        }
         pr->sew->f[0] = nx->sew;
         nx->sew->f[1] = pr->sew;
         pr            = nx;
       } while (pr != entry);
     }
 
-    assert(2 * i - 4 == hull_faces);
+    if (2 * i - 4 != hull_faces || cache != nullptr)
+    {
+      return Broken();
+    }
     // ValidateHull(alloc, hull_faces);
 
     // needed?
@@ -920,9 +971,11 @@ struct CDelaBella : IDelaBella
       v->x    = (Signed14) * (const float*)((const char*)x + i * advance_bytes);
       v->y    = (Signed14) * (const float*)((const char*)y + i * advance_bytes);
       v->z    = s14sqr(v->x) + s14sqr(v->y);
+      v->next = nullptr;
+      v->sew  = nullptr;
     }
 
-    out_verts = Triangulate();
+    out_verts = IsExact(points) ? Triangulate() : 0;
     return out_verts;
   }
 
@@ -955,9 +1008,11 @@ struct CDelaBella : IDelaBella
       v->x    = (Signed14) * (const double*)((const char*)x + i * advance_bytes);
       v->y    = (Signed14) * (const double*)((const char*)y + i * advance_bytes);
       v->z    = s14sqr(v->x) + s14sqr(v->y);
+      v->next = nullptr;
+      v->sew  = nullptr;
     }
 
-    out_verts = Triangulate();
+    out_verts = IsExact(points) ? Triangulate() : 0;
     return out_verts;
   }
 
