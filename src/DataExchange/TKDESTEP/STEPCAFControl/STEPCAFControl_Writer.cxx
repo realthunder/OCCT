@@ -9852,7 +9852,7 @@ bool STEPCAFControl_Writer::writeDGTsAP242(const occ::handle<XSControl_WorkSessi
       // Angular_Location
       occ::handle<StepShape_AngularLocation> aDim     = new StepShape_AngularLocation();
       StepShape_AngleRelator                 aRelator = StepShape_Equal;
-      if (anObject->HasQualifier())
+      if (anObject->HasAngularQualifier())
       {
         XCAFDimTolObjects_AngularQualifier aQualifier = anObject->GetAngularQualifier();
         switch (aQualifier)
@@ -9905,7 +9905,7 @@ bool STEPCAFControl_Writer::writeDGTsAP242(const occ::handle<XSControl_WorkSessi
       // Angular_Size
       occ::handle<StepShape_AngularSize> aDim     = new StepShape_AngularSize();
       StepShape_AngleRelator             aRelator = StepShape_Equal;
-      if (anObject->HasQualifier())
+      if (anObject->HasAngularQualifier())
       {
         XCAFDimTolObjects_AngularQualifier aQualifier = anObject->GetAngularQualifier();
         switch (aQualifier)

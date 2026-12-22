@@ -15,6 +15,7 @@
 
 #include <sstream>
 #include <string>
+#include <utility>
 
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <DESTEP_Parameters.hxx>
@@ -158,5 +159,43 @@ TEST(STEPCAFControl_WriterTest, AngleInSchemasWithoutDimensions)
     EXPECT_FALSE(aFile.empty());
     EXPECT_EQ(aFile.find("UNKNOWN REF"), std::string::npos);
     EXPECT_EQ(aNbRead, 0);
+  }
+}
+
+// An angle's small, large or equal is its angular qualifier, not the maximum, minimum or
+// average of a dimension's value: it is written whether or not that one is set.
+TEST(STEPCAFControl_WriterTest, AngularQualifierRoundTrip)
+{
+  const std::pair<XCAFDimTolObjects_AngularQualifier, const char*> aQualifiers[] = {
+    {XCAFDimTolObjects_AngularQualifier_Small, ".SMALL."},
+    {XCAFDimTolObjects_AngularQualifier_Large, ".LARGE."},
+    {XCAFDimTolObjects_AngularQualifier_Equal, ".EQUAL."}};
+  for (const XCAFDimTolObjects_DimensionType aType : THE_ANGLES)
+  {
+    for (const auto& [aQualifier, aName] : aQualifiers)
+    {
+      for (const bool hasMaximum : {false, true})
+      {
+        SCOPED_TRACE(testing::Message()
+                     << "type " << aType << ", " << aName << ", maximum " << hasMaximum);
+        occ::handle<XCAFDimTolObjects_DimensionObject> aDimension = newDimension(aType, 60.);
+        aDimension->SetAngularQualifier(aQualifier);
+        if (hasMaximum)
+        {
+          aDimension->SetQualifier(XCAFDimTolObjects_DimensionQualifier_Max);
+        }
+        std::string                                          aFile;
+        int                                                  aNbRead = 0;
+        const occ::handle<XCAFDimTolObjects_DimensionObject> aRead =
+          writeAndRead(aDimension,
+                       DESTEP_Parameters::WriteMode_StepSchema_AP242DIS,
+                       aFile,
+                       aNbRead);
+        ASSERT_FALSE(aRead.IsNull());
+        EXPECT_NE(aFile.find(aName), std::string::npos);
+        EXPECT_EQ(aRead->GetAngularQualifier(), aQualifier);
+        EXPECT_NEAR(aRead->GetValue(), 60., 1e-9);
+      }
+    }
   }
 }
