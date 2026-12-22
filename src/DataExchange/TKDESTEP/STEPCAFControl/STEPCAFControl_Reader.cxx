@@ -6421,7 +6421,7 @@ static void setDimObjectToXCAF(const occ::handle<Standard_Transient>&    theEnt,
                 }
               }
               occ::handle<TCollection_HAsciiString> aName = aMWU->Name();
-              if (aName->Search("upper") > 0)
+              if (!aName.IsNull() && aName->Search("upper") > 0)
               { // upper limit
                 aDim2 = aVal;
               }

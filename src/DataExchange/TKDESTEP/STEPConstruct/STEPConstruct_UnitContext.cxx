@@ -328,6 +328,10 @@ int STEPConstruct_UnitContext::ComputeFactors(const occ::handle<StepBasic_NamedU
     if (!theCBU.IsNull())
     {
       occ::handle<Standard_Transient> aConvFactor = theCBU->ConversionFactor();
+      if (aConvFactor.IsNull())
+      {
+        return -1;
+      }
       if (aConvFactor->IsKind(STANDARD_TYPE(StepBasic_MeasureWithUnit)))
       {
         aMWU = occ::down_cast<StepBasic_MeasureWithUnit>(aConvFactor);

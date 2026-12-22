@@ -716,9 +716,13 @@ void STEPCAFControl_GDTProperty::GetDimClassOfTolerance(
 bool STEPCAFControl_GDTProperty::GetDimType(const occ::handle<TCollection_HAsciiString>& theName,
                                             XCAFDimTolObjects_DimensionType&             theType)
 {
+  theType = XCAFDimTolObjects_DimensionType_Location_None;
+  if (theName.IsNull())
+  {
+    return false;
+  }
   TCollection_AsciiString aName = theName->String();
   aName.LowerCase();
-  theType = XCAFDimTolObjects_DimensionType_Location_None;
   if (aName.IsEqual("curve length"))
   {
     theType = XCAFDimTolObjects_DimensionType_Size_CurveLength;
@@ -830,6 +834,10 @@ bool STEPCAFControl_GDTProperty::GetDatumTargetType(
   const occ::handle<TCollection_HAsciiString>& theDescription,
   XCAFDimTolObjects_DatumTargetType&           theType)
 {
+  if (theDescription.IsNull())
+  {
+    return false;
+  }
   TCollection_AsciiString aName = theDescription->String();
   aName.LowerCase();
   if (aName.IsEqual("area"))
@@ -871,9 +879,13 @@ bool STEPCAFControl_GDTProperty::GetDimQualifierType(
   const occ::handle<TCollection_HAsciiString>& theDescription,
   XCAFDimTolObjects_DimensionQualifier&        theType)
 {
+  theType = XCAFDimTolObjects_DimensionQualifier_None;
+  if (theDescription.IsNull())
+  {
+    return false;
+  }
   TCollection_AsciiString aName = theDescription->String();
   aName.LowerCase();
-  theType = XCAFDimTolObjects_DimensionQualifier_None;
   if (aName.IsEqual("maximum"))
   {
     theType = XCAFDimTolObjects_DimensionQualifier_Max;
@@ -899,9 +911,13 @@ bool STEPCAFControl_GDTProperty::GetTolValueType(
   const occ::handle<TCollection_HAsciiString>& theDescription,
   XCAFDimTolObjects_GeomToleranceTypeValue&    theType)
 {
+  theType = XCAFDimTolObjects_GeomToleranceTypeValue_None;
+  if (theDescription.IsNull())
+  {
+    return false;
+  }
   TCollection_AsciiString aName = theDescription->String();
   aName.LowerCase();
-  theType = XCAFDimTolObjects_GeomToleranceTypeValue_None;
   if (aName.IsEqual("cylindrical or circular"))
   {
     theType = XCAFDimTolObjects_GeomToleranceTypeValue_Diameter;

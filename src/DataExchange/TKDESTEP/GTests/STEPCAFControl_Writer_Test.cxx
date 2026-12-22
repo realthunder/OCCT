@@ -13,6 +13,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <regex>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -36,6 +38,30 @@
 
 namespace
 {
+//! Reads the file and returns its one dimension; null when the file is not read or has not one.
+occ::handle<XCAFDimTolObjects_DimensionObject> readDimension(const std::string& theFile,
+                                                             int&               theNbRead)
+{
+  theNbRead = 0;
+  STEPCAFControl_Reader aReader;
+  aReader.SetGDTMode(true);
+  std::istringstream            anIn(theFile);
+  occ::handle<TDocStd_Document> aReadDoc = new TDocStd_Document("BinXCAF");
+  if (aReader.ReadStream("dimension.step", anIn) != IFSelect_RetDone || !aReader.Transfer(aReadDoc))
+  {
+    return nullptr;
+  }
+  NCollection_Sequence<TDF_Label> aLabels;
+  XCAFDoc_DocumentTool::DimTolTool(aReadDoc->Main())->GetDimensionLabels(aLabels);
+  theNbRead = aLabels.Length();
+  occ::handle<XCAFDoc_Dimension> aDimension;
+  if (theNbRead != 1 || !aLabels(1).FindAttribute(XCAFDoc_Dimension::GetID(), aDimension))
+  {
+    return nullptr;
+  }
+  return aDimension->GetObject();
+}
+
 //! Writes a box with one dimension on it, the given one, and reads it back.
 //! Null when the file is not written whole or the dimension does not come back.
 occ::handle<XCAFDimTolObjects_DimensionObject> writeAndRead(
@@ -81,22 +107,7 @@ occ::handle<XCAFDimTolObjects_DimensionObject> writeAndRead(
   }
   theFile = anOut.str();
 
-  STEPCAFControl_Reader aReader;
-  aReader.SetGDTMode(true);
-  std::istringstream            anIn(theFile);
-  occ::handle<TDocStd_Document> aReadDoc = new TDocStd_Document("BinXCAF");
-  if (aReader.ReadStream("dimension.step", anIn) != IFSelect_RetDone || !aReader.Transfer(aReadDoc))
-  {
-    return nullptr;
-  }
-  NCollection_Sequence<TDF_Label> aLabels;
-  XCAFDoc_DocumentTool::DimTolTool(aReadDoc->Main())->GetDimensionLabels(aLabels);
-  theNbRead = aLabels.Length();
-  if (theNbRead != 1 || !aLabels(1).FindAttribute(XCAFDoc_Dimension::GetID(), aDimension))
-  {
-    return nullptr;
-  }
-  return aDimension->GetObject();
+  return readDimension(theFile, theNbRead);
 }
 
 occ::handle<XCAFDimTolObjects_DimensionObject> newDimension(
@@ -197,5 +208,35 @@ TEST(STEPCAFControl_WriterTest, AngularQualifierRoundTrip)
         EXPECT_NEAR(aRead->GetValue(), 60., 1e-9);
       }
     }
+  }
+}
+
+// A file with a parameter missing in a dimension's records is read, the dimension as far as it
+// goes; each of these took the program down.
+TEST(STEPCAFControl_WriterTest, DamagedDimensionRecordsAreRead)
+{
+  occ::handle<XCAFDimTolObjects_DimensionObject> aDimension =
+    newDimension(XCAFDimTolObjects_DimensionType_Location_Angular, 120.);
+  aDimension->SetNbOfDecimalPlaces(3, 2);
+  std::string aFile;
+  int         aNbRead = 0;
+  ASSERT_FALSE(
+    writeAndRead(aDimension, DESTEP_Parameters::WriteMode_StepSchema_AP242DIS, aFile, aNbRead)
+      .IsNull());
+  // The writer breaks long records into lines
+  aFile.erase(std::remove(aFile.begin(), aFile.end(), '\n'), aFile.end());
+
+  const std::pair<const char*, const char*> aDamages[] = {
+    {"(QUALIFIED_REPRESENTATION_ITEM\\s*\\()\\s*\\([^)]*\\)", "the value's qualifiers"},
+    {"([^_]REPRESENTATION_ITEM\\s*\\()\\s*'nominal value'", "the value's name"},
+    {"(CONVERSION_BASED_UNIT\\s*\\(\\s*'DEGREE'\\s*,)\\s*#\\d+", "the unit's factor"},
+    {"(ANGULAR_LOCATION\\s*\\()\\s*'angle'", "the dimension's name"}};
+  for (const auto& [aPattern, aName] : aDamages)
+  {
+    SCOPED_TRACE(aName);
+    const std::string aDamaged = std::regex_replace(aFile, std::regex(aPattern), "$1$$");
+    ASSERT_NE(aDamaged, aFile);
+    readDimension(aDamaged, aNbRead);
+    EXPECT_EQ(aNbRead, 1);
   }
 }
