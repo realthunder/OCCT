@@ -25,21 +25,28 @@
 #include <DESTEP_Parameters.hxx>
 #include <Interface_Check.hxx>
 #include <Interface_CheckIterator.hxx>
+#include <Interface_InterfaceModel.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <NCollection_Sequence.hxx>
 #include <STEPCAFControl_Reader.hxx>
 #include <STEPCAFControl_Writer.hxx>
+#include <StepRepr_CompositeShapeAspect.hxx>
 #include <TCollection_HAsciiString.hxx>
 #include <TDF_Label.hxx>
+#include <TDF_Tool.hxx>
 #include <TDocStd_Document.hxx>
 #include <TopExp.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <Transfer_FinderProcess.hxx>
+#include <XCAFDimTolObjects_DatumObject.hxx>
 #include <XCAFDimTolObjects_DimensionObject.hxx>
+#include <XCAFDimTolObjects_GeomToleranceObject.hxx>
+#include <XCAFDoc_Datum.hxx>
 #include <XCAFDoc_Dimension.hxx>
 #include <XCAFDoc_DimTolTool.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_GeomTolerance.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 #include <XSControl_TransferWriter.hxx>
 #include <XSControl_WorkSession.hxx>
@@ -387,4 +394,132 @@ TEST(STEPCAFControl_WriterTest, GraphicOfDimensionLeftOutIsKept)
   EXPECT_EQ(aRead.Length(), 2);
   EXPECT_EQ(aNbGraphics, 1);
   EXPECT_EQ(aNbDiameters, 1);
+}
+
+namespace
+{
+//! A document of one box, its length theLength: a diameter on two of its faces, one composite
+//! shape aspect of them, and a flatness on a third face, the feature of datum A itself -- both as
+//! STEPCAFControl_Reader keeps them. Two such documents have the same label entries.
+occ::handle<TDocStd_Document> documentOfBox(const double theLength)
+{
+  const TopoDS_Shape aBox = BRepPrimAPI_MakeBox(theLength, 20., 30.).Shape();
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aFaces;
+  TopExp::MapShapes(aBox, TopAbs_FACE, aFaces);
+
+  occ::handle<TDocStd_Document>   aDoc       = new TDocStd_Document("BinXCAF");
+  occ::handle<XCAFDoc_ShapeTool>  aShapeTool = XCAFDoc_DocumentTool::ShapeTool(aDoc->Main());
+  occ::handle<XCAFDoc_DimTolTool> aDimTool   = XCAFDoc_DocumentTool::DimTolTool(aDoc->Main());
+  const TDF_Label                 aPart      = aShapeTool->AddShape(aBox, false);
+  TDF_Label                       aFaceL[3];
+  TCollection_AsciiString         anEntry[3];
+  for (int i = 0; i < 3; ++i)
+  {
+    aFaceL[i] = aShapeTool->AddSubShape(aPart, aFaces(i + 1));
+    TDF_Tool::Entry(aFaceL[i], anEntry[i]);
+  }
+  NCollection_Sequence<TDF_Label> aPair, aThird, aNone;
+  aPair.Append(aFaceL[0]);
+  aPair.Append(aFaceL[1]);
+  aThird.Append(aFaceL[2]);
+
+  const TDF_Label aDimLabel = aDimTool->AddDimension();
+  aDimTool->SetDimension(aPair, aNone, aDimLabel);
+  occ::handle<XCAFDoc_Dimension> aDimension;
+  aDimLabel.FindAttribute(XCAFDoc_Dimension::GetID(), aDimension);
+  aDimension->SetObject(newDimension(XCAFDimTolObjects_DimensionType_Size_Diameter, theLength));
+  XCAFDoc_DimTolTool::SetAspectStructure(aDimLabel,
+                                         false,
+                                         TCollection_AsciiString("@7C{|}(") + anEntry[0] + ","
+                                           + anEntry[1] + ")");
+
+  const TCollection_AsciiString aFeature    = TCollection_AsciiString("@8D{|}(") + anEntry[2] + ")";
+  const TDF_Label               aDatumLabel = aDimTool->AddDatum();
+  aDimTool->SetDatum(aThird, aDatumLabel);
+  occ::handle<XCAFDoc_Datum> aDatum;
+  aDatumLabel.FindAttribute(XCAFDoc_Datum::GetID(), aDatum);
+  occ::handle<XCAFDimTolObjects_DatumObject> aDatumObject = new XCAFDimTolObjects_DatumObject();
+  aDatumObject->SetName(new TCollection_HAsciiString("A"));
+  aDatum->SetObject(aDatumObject);
+  XCAFDoc_DimTolTool::SetAspectStructure(aDatumLabel, false, aFeature);
+
+  const TDF_Label aTolLabel = aDimTool->AddGeomTolerance();
+  aDimTool->SetGeomTolerance(aThird, aTolLabel);
+  occ::handle<XCAFDoc_GeomTolerance> aTolerance;
+  aTolLabel.FindAttribute(XCAFDoc_GeomTolerance::GetID(), aTolerance);
+  occ::handle<XCAFDimTolObjects_GeomToleranceObject> aTolObject =
+    new XCAFDimTolObjects_GeomToleranceObject();
+  aTolObject->SetType(XCAFDimTolObjects_GeomToleranceType_Flatness);
+  aTolObject->SetValue(0.1);
+  aTolerance->SetObject(aTolObject);
+  XCAFDoc_DimTolTool::SetAspectStructure(aTolLabel, false, aFeature);
+  return aDoc;
+}
+
+//! How many of theGDTs are on faces of the part thePart
+int gdtsOfPart(const NCollection_Sequence<TDF_Label>& theGDTs, const TDF_Label& thePart)
+{
+  int aNb = 0;
+  for (NCollection_Sequence<TDF_Label>::Iterator anIter(theGDTs); anIter.More(); anIter.Next())
+  {
+    NCollection_Sequence<TDF_Label> aFirst, aSecond;
+    XCAFDoc_DimTolTool::GetRefShapeLabel(anIter.Value(), aFirst, aSecond);
+    aNb += !aFirst.IsEmpty() && aFirst.First().Father() == thePart;
+  }
+  return aNb;
+}
+} // namespace
+
+// Two documents given to one writer, one Transfer() each: the GD&T of each on its own part. The
+// shape aspects written were kept by the entries of the shapes' labels from one document to the
+// next, which has the same entries: the second's GD&T came out on the first's part.
+TEST(STEPCAFControl_WriterTest, GDTOfSecondDocumentIsOnItsOwnPart)
+{
+  DESTEP_Parameters aParams;
+  aParams.WriteSchema = DESTEP_Parameters::WriteMode_StepSchema_AP242DIS;
+  STEPCAFControl_Writer aWriter;
+  aWriter.SetDimTolMode(true);
+  const occ::handle<TDocStd_Document> aFirst = documentOfBox(10.), aSecond = documentOfBox(50.);
+  ASSERT_TRUE(aWriter.Transfer(aFirst, aParams, STEPControl_AsIs));
+  ASSERT_TRUE(aWriter.Transfer(aSecond, aParams, STEPControl_AsIs));
+  std::ostringstream anOut;
+  ASSERT_EQ(aWriter.WriteStream(anOut), IFSelect_RetDone);
+
+  STEPCAFControl_Reader aReader;
+  aReader.SetGDTMode(true);
+  std::istringstream            anIn(anOut.str());
+  occ::handle<TDocStd_Document> aRead = new TDocStd_Document("BinXCAF");
+  ASSERT_EQ(aReader.ReadStream("two.step", anIn), IFSelect_RetDone);
+  ASSERT_TRUE(aReader.Transfer(aRead));
+  NCollection_Sequence<TDF_Label> aParts, aDimensions, aTolerances;
+  XCAFDoc_DocumentTool::ShapeTool(aRead->Main())->GetFreeShapes(aParts);
+  XCAFDoc_DocumentTool::DimTolTool(aRead->Main())->GetDimensionLabels(aDimensions);
+  XCAFDoc_DocumentTool::DimTolTool(aRead->Main())->GetGeomToleranceLabels(aTolerances);
+  ASSERT_EQ(aParts.Length(), 2);
+  EXPECT_EQ(aDimensions.Length(), 2);
+  EXPECT_EQ(aTolerances.Length(), 2);
+  for (NCollection_Sequence<TDF_Label>::Iterator aPart(aParts); aPart.More(); aPart.Next())
+  {
+    EXPECT_EQ(gdtsOfPart(aDimensions, aPart.Value()), 1);
+    EXPECT_EQ(gdtsOfPart(aTolerances, aPart.Value()), 1);
+  }
+}
+
+// One document given to one writer twice: what its GD&T share is written once, as before
+TEST(STEPCAFControl_WriterTest, AspectsOfOneDocumentAreSharedBetweenTransfers)
+{
+  DESTEP_Parameters aParams;
+  aParams.WriteSchema = DESTEP_Parameters::WriteMode_StepSchema_AP242DIS;
+  STEPCAFControl_Writer aWriter;
+  aWriter.SetDimTolMode(true);
+  const occ::handle<TDocStd_Document> aDoc = documentOfBox(10.);
+  ASSERT_TRUE(aWriter.Transfer(aDoc, aParams, STEPControl_AsIs));
+  ASSERT_TRUE(aWriter.Transfer(aDoc, aParams, STEPControl_AsIs));
+  const occ::handle<Interface_InterfaceModel> aModel        = aWriter.Writer().WS()->Model();
+  int                                         aNbComposites = 0;
+  for (int i = 1; i <= aModel->NbEntities(); ++i)
+  {
+    aNbComposites += aModel->Value(i)->IsInstance(STANDARD_TYPE(StepRepr_CompositeShapeAspect));
+  }
+  EXPECT_EQ(aNbComposites, 1);
 }

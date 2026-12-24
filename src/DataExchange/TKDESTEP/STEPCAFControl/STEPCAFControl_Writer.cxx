@@ -250,6 +250,7 @@
 #include <TDataStd_TreeNode.hxx>
 #include <TDataStd_UAttribute.hxx>
 #include <TDF_ChildIterator.hxx>
+#include <TDF_Data.hxx>
 #include <Interface_UndefinedContent.hxx>
 #include <StepAP242_DraughtingModelItemAssociationWithPlaceholder.hxx>
 #include <StepData_UndefinedEntity.hxx>
@@ -469,6 +470,25 @@ public:
   NCollection_DataMap<TDF_Label, ViewWritten> Views;
   //! The datum written of each datum label (Semantics has its feature)
   NCollection_DataMap<TDF_Label, occ::handle<Standard_Transient>> Datums;
+
+  //! The document written last; null when what was written was not of one
+  occ::handle<TDF_Data> Document;
+
+  //! Forgets what is kept by the entries of labels, or by a file's numbers, unless theDocument
+  //! is the one written last (written by several transfers): another document has the same ones,
+  //! for other shapes. A null one is never the last
+  void StartDocument(const occ::handle<TDF_Data>& theDocument)
+  {
+    if (!theDocument.IsNull() && theDocument == Document)
+    {
+      return;
+    }
+    Document = theDocument;
+    Aspects.clear();
+    DatumFeatures.clear();
+    HoleOccurrences.clear();
+    ItemLayers.clear();
+  }
 };
 
 //! An entity's UUID (XCAFDoc_DimTolTool::SetUUID): a uuid_attribute of it, of the type the
@@ -1058,6 +1078,12 @@ bool STEPCAFControl_Writer::transfer(STEPControl_Writer&                    theW
   {
     return false;
   }
+
+  // An external file has a model of its own: nothing of another's is used in it
+  gdtState(myGDTPresentationDM)
+    .StartDocument(theIsExternFile || myRootLabels.Extent() != 1
+                     ? occ::handle<TDF_Data>()
+                     : NCollection_Map<TDF_Label>::Iterator(myRootLabels).Value().Data());
 
   theWriter.WS()->ComputeGraph(true); // Setting to clear and regenerate graph
 
