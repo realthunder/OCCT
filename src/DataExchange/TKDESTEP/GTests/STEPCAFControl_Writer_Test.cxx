@@ -523,3 +523,60 @@ TEST(STEPCAFControl_WriterTest, AspectsOfOneDocumentAreSharedBetweenTransfers)
   }
   EXPECT_EQ(aNbComposites, 1);
 }
+
+// A dimension's connection point is written on the feature of a datum too
+TEST(STEPCAFControl_WriterTest, ConnectionPointOfDimensionOnDatumFeature)
+{
+  const occ::handle<TDocStd_Document> aDoc     = documentOfBox(10.);
+  occ::handle<XCAFDoc_DimTolTool>     aDimTool = XCAFDoc_DocumentTool::DimTolTool(aDoc->Main());
+  NCollection_Sequence<TDF_Label>     aDimensions, aTolerances, aThird, aSecond;
+  aDimTool->GetDimensionLabels(aDimensions);
+  aDimTool->GetGeomToleranceLabels(aTolerances);
+  XCAFDoc_DimTolTool::GetRefShapeLabel(aTolerances(1), aThird, aSecond);
+  TCollection_AsciiString aFeature;
+  ASSERT_TRUE(XCAFDoc_DimTolTool::GetAspectStructure(aTolerances(1), false, aFeature));
+  aDimTool->SetDimension(aThird, aSecond, aDimensions(1));
+  XCAFDoc_DimTolTool::SetAspectStructure(aDimensions(1), false, aFeature);
+  occ::handle<XCAFDoc_Dimension> aDimension;
+  ASSERT_TRUE(aDimensions(1).FindAttribute(XCAFDoc_Dimension::GetID(), aDimension));
+  occ::handle<XCAFDimTolObjects_DimensionObject> anObject = aDimension->GetObject();
+  anObject->SetPoint(gp_Pnt(1., 2., 3.));
+  aDimension->SetObject(anObject);
+
+  DESTEP_Parameters aParams;
+  aParams.WriteSchema = DESTEP_Parameters::WriteMode_StepSchema_AP242DIS;
+  STEPCAFControl_Writer aWriter;
+  aWriter.SetDimTolMode(true);
+  ASSERT_TRUE(aWriter.Transfer(aDoc, aParams, STEPControl_AsIs));
+  std::ostringstream anOut;
+  ASSERT_EQ(aWriter.WriteStream(anOut), IFSelect_RetDone);
+  int aNbRead = 0;
+  EXPECT_FALSE(readDimension(anOut.str(), aNbRead).IsNull());
+  EXPECT_EQ(aNbRead, 1);
+}
+
+// A dimension of one side with a second connection point: there is nothing to derive it from
+TEST(STEPCAFControl_WriterTest, SecondConnectionPointOfDimensionOfOneSide)
+{
+  const occ::handle<TDocStd_Document> aDoc = documentOfBox(10.);
+  NCollection_Sequence<TDF_Label>     aDimensions;
+  XCAFDoc_DocumentTool::DimTolTool(aDoc->Main())->GetDimensionLabels(aDimensions);
+  occ::handle<XCAFDoc_Dimension> aDimension;
+  ASSERT_TRUE(aDimensions(1).FindAttribute(XCAFDoc_Dimension::GetID(), aDimension));
+  occ::handle<XCAFDimTolObjects_DimensionObject> anObject = aDimension->GetObject();
+  anObject->SetPoint2(gp_Pnt(1., 2., 3.));
+  aDimension->SetObject(anObject);
+
+  DESTEP_Parameters aParams;
+  aParams.WriteSchema = DESTEP_Parameters::WriteMode_StepSchema_AP242DIS;
+  STEPCAFControl_Writer aWriter;
+  aWriter.SetDimTolMode(true);
+  ASSERT_TRUE(aWriter.Transfer(aDoc, aParams, STEPControl_AsIs));
+  std::ostringstream anOut;
+  ASSERT_EQ(aWriter.WriteStream(anOut), IFSelect_RetDone);
+  EXPECT_EQ(anOut.str().find("SHAPE_ASPECT_DERIVING_RELATIONSHIP"), std::string::npos)
+    << anOut.str().substr(anOut.str().find("SHAPE_ASPECT_DERIVING_RELATIONSHIP"), 60);
+  int aNbRead = 0;
+  EXPECT_FALSE(readDimension(anOut.str(), aNbRead).IsNull());
+  EXPECT_EQ(aNbRead, 1);
+}

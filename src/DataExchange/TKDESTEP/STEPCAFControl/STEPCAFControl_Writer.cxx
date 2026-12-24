@@ -6154,6 +6154,31 @@ static void WriteDimValues(const occ::handle<XSControl_WorkSession>&            
 }
 
 //=======================================================================
+// function : partRepresentation
+// purpose  : the representation of the part's shape thePDS; null if it has none with a context
+//=======================================================================
+static occ::handle<StepRepr_Representation> partRepresentation(
+  const Interface_Graph&                              theGraph,
+  const occ::handle<StepRepr_ProductDefinitionShape>& thePDS)
+{
+  if (thePDS.IsNull())
+  {
+    return nullptr;
+  }
+  for (Interface_EntityIterator anIter = theGraph.Sharings(thePDS); anIter.More(); anIter.Next())
+  {
+    const occ::handle<StepShape_ShapeDefinitionRepresentation> aSDR =
+      occ::down_cast<StepShape_ShapeDefinitionRepresentation>(anIter.Value());
+    if (!aSDR.IsNull() && !aSDR->UsedRepresentation().IsNull()
+        && !aSDR->UsedRepresentation()->ContextOfItems().IsNull())
+    {
+      return aSDR->UsedRepresentation();
+    }
+  }
+  return nullptr;
+}
+
+//======================================================================
 // function : WriteDerivedGeometry
 // purpose  : auxiliary (write connection point for dimensions)
 //======================================================================
@@ -6204,7 +6229,7 @@ static void WriteDerivedGeometry(
   }
 
   // Second point (for locations)
-  if (theObject->HasPoint2())
+  if (theObject->HasPoint2() && !theSecondSA.IsNull())
   {
     GeomToStep_MakeCartesianPoint        aPointMaker(theObject->GetPoint2(),
                                               theLocalFactors.LengthFactor());
@@ -9681,6 +9706,7 @@ bool STEPCAFControl_Writer::writeDGTsAP242(const occ::handle<XSControl_WorkSessi
   occ::handle<StepRepr_ConstructiveGeometryRepresentationRelationship> aCGReprRel =
     new StepRepr_ConstructiveGeometryRepresentationRelationship();
   NCollection_DynamicArray<occ::handle<StepGeom_CartesianPoint>> aConnectionPnts;
+  occ::handle<StepRepr_Representation>                           aPartRepr;
   occ::handle<StepRepr_RepresentationContext>                    dummyRC;
   occ::handle<StepAP242_GeometricItemSpecificUsage>              dummyGISU;
   // The notes' words, given the draughting model's context once it has one
@@ -9918,13 +9944,22 @@ bool STEPCAFControl_Writer::writeDGTsAP242(const occ::handle<XSControl_WorkSessi
     StepShape_DimensionalCharacteristic aDimension;
     if (anObject->HasPoint() || anObject->HasPoint2())
     {
-      WriteDerivedGeometry(theWS,
-                           anObject,
-                           aCGRepr,
-                           aFirstSA,
-                           aSecondSA,
-                           aConnectionPnts,
-                           theLocalFactors);
+      // The points' representation is related to the one the dimensions' shape aspects are of,
+      // or, no such aspect written, to the part's own; without either no point is written
+      if (dummyGISU.IsNull() && aPartRepr.IsNull())
+      {
+        aPartRepr = partRepresentation(aGraph, aFirstSA->OfShape());
+      }
+      if (!dummyGISU.IsNull() || !aPartRepr.IsNull())
+      {
+        WriteDerivedGeometry(theWS,
+                             anObject,
+                             aCGRepr,
+                             aFirstSA,
+                             aSecondSA,
+                             aConnectionPnts,
+                             theLocalFactors);
+      }
     }
     XCAFDimTolObjects_DimensionType aDimType = anObject->GetType();
     if (XCAFDimTolObjects_DimensionObject::IsDimensionalLocation(aDimType))
@@ -10057,10 +10092,18 @@ bool STEPCAFControl_Writer::writeDGTsAP242(const occ::handle<XSControl_WorkSessi
     {
       anItems->SetValue(i + 1, aConnectionPnts(i));
     }
+    if (!dummyGISU.IsNull())
+    {
+      aPartRepr = dummyGISU->UsedRepresentation();
+    }
+    if (dummyRC.IsNull())
+    {
+      dummyRC = aPartRepr->ContextOfItems();
+    }
     aCGRepr->Init(new TCollection_HAsciiString(), anItems, dummyRC);
     aCGReprRel->Init(new TCollection_HAsciiString(),
                      new TCollection_HAsciiString(),
-                     dummyGISU->UsedRepresentation(),
+                     aPartRepr,
                      aCGRepr);
     aModel->AddWithRefs(aCGReprRel);
   }
