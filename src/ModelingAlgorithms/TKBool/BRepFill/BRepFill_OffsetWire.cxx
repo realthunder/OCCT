@@ -27,6 +27,7 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <MAT_Node.hxx>
 #include <TopoDS_Shape.hxx>
+#include <NCollection_Array1.hxx>
 #include <NCollection_DataMap.hxx>
 #include <gp_Pnt.hxx>
 #include <NCollection_Sequence.hxx>
@@ -395,35 +396,53 @@ const NCollection_List<TopoDS_Shape>& BRepFill_OffsetWire::GeneratedShapes(
     if (!myMapSpine.IsEmpty())
     {
       // myMapSpine can be empty if passed by PerformWithBilo.
-      NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>::Iterator it(
-        myMapSpine);
-      for (; it.More(); it.Next())
+      // What the pieces of an edge of the spine generated is gathered under
+      // that edge, piece by piece in the order in which they came into myMap.
+      // Not in the order of myMapSpine: that is one of addresses, and the
+      // list of a cut edge had another order from one run to the next.
+      NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> anOrder;
+      for (int i = 1; i <= myMap.Extent(); ++i)
       {
-        if (myMap.Contains(it.Key()))
+        if (myMapSpine.IsBound(myMap.FindKey(i)))
         {
-          if (!myMap.Contains(it.Value()))
+          anOrder.Add(myMap.FindKey(i));
+        }
+      }
+      NCollection_Array1<TopoDS_Shape> aPieces(0, anOrder.Extent());
+      NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>::Iterator itSpine(
+        myMapSpine);
+      for (; itSpine.More(); itSpine.Next())
+      {
+        aPieces.SetValue(anOrder.FindIndex(itSpine.Key()), itSpine.Key());
+      }
+      for (int i = 1; i <= anOrder.Extent(); ++i)
+      {
+        const TopoDS_Shape& aPiece   = aPieces.Value(i);
+        const TopoDS_Shape& anOrigin = myMapSpine.Find(aPiece);
+        if (myMap.Contains(aPiece))
+        {
+          if (!myMap.Contains(anOrigin))
           {
             NCollection_List<TopoDS_Shape> L;
-            myMap.Add(it.Value(), L);
+            myMap.Add(anOrigin, L);
           }
-          if (!it.Value().IsSame(it.Key()))
+          if (!anOrigin.IsSame(aPiece))
           {
-            myMap.ChangeFromKey(it.Value()).Append(myMap.ChangeFromKey(it.Key()));
-            myMap.RemoveKey(it.Key());
+            myMap.ChangeFromKey(anOrigin).Append(myMap.ChangeFromKey(aPiece));
+            myMap.RemoveKey(aPiece);
           }
         }
-        if (myMap.Contains(it.Key().Reversed()))
+        if (myMap.Contains(aPiece.Reversed()))
         {
-          if (!myMap.Contains(it.Value().Reversed()))
+          if (!myMap.Contains(anOrigin.Reversed()))
           {
             NCollection_List<TopoDS_Shape> L;
-            myMap.Add(it.Value().Reversed(), L);
+            myMap.Add(anOrigin.Reversed(), L);
           }
-          if (!it.Value().IsSame(it.Key()))
+          if (!anOrigin.IsSame(aPiece))
           {
-            myMap.ChangeFromKey(it.Value().Reversed())
-              .Append(myMap.ChangeFromKey(it.Key().Reversed()));
-            myMap.RemoveKey(it.Key().Reversed());
+            myMap.ChangeFromKey(anOrigin.Reversed()).Append(myMap.ChangeFromKey(aPiece.Reversed()));
+            myMap.RemoveKey(aPiece.Reversed());
           }
         }
       }
