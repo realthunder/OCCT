@@ -15,6 +15,7 @@
 #include <Standard_Failure.hxx>
 
 #include <Standard_ErrorHandler.hxx>
+#include <Standard_OutOfMemory.hxx>
 
 #include <algorithm>
 #include <atomic>
@@ -36,12 +37,17 @@ Standard_Failure::StringRef* Standard_Failure::StringRef::Allocate(const char* t
   }
 
   const size_t aLen    = std::strlen(theString);
-  StringRef*   aStrPtr = (StringRef*)Standard::AllocateOptimal(aLen + sizeof(int) + 1);
-  if (aStrPtr != nullptr)
+  StringRef*   aStrPtr = nullptr;
+  try
   {
-    std::strcpy(&aStrPtr->Message[0], theString);
-    aStrPtr->Counter = 1;
+    aStrPtr = (StringRef*)Standard::AllocateOptimal(aLen + sizeof(int) + 1);
   }
+  catch (const Standard_OutOfMemory&)
+  {
+    return nullptr; // the failure goes without its message
+  }
+  std::strcpy(&aStrPtr->Message[0], theString);
+  aStrPtr->Counter = 1;
   return aStrPtr;
 }
 

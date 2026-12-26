@@ -398,12 +398,20 @@ void* Standard::AllocateOptimal(const size_t theSize)
 {
 #ifdef OCCT_MMGT_OPT_FLEXIBLE
   return Standard_MMgrFactory::GetMMgr()->Allocate(theSize);
-#elif defined OCCT_MMGT_OPT_JEMALLOC
-  return je_malloc(theSize);
-#elif defined OCCT_MMGT_OPT_TBB
-  return scalable_malloc(theSize);
 #else
-  return malloc(theSize);
+  #if defined   OCCT_MMGT_OPT_JEMALLOC
+  void* aPtr = je_malloc(theSize);
+  #elif defined OCCT_MMGT_OPT_TBB
+  void* aPtr = scalable_malloc(theSize);
+  #else
+  void* aPtr = malloc(theSize);
+  #endif
+  // as Allocate() does: no caller looks for a null. malloc(0) may give one
+  if (!aPtr && theSize > 0)
+  {
+    throw Standard_OutOfMemory("Standard::AllocateOptimal(): malloc failed");
+  }
+  return aPtr;
 #endif
 }
 

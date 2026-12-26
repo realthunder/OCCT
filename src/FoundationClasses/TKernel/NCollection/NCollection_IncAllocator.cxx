@@ -15,7 +15,9 @@
 
 #include <Standard_OutOfMemory.hxx>
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <mutex>
 
 IMPLEMENT_STANDARD_RTTIEXT(NCollection_IncAllocator, NCollection_BaseAllocator)
@@ -144,12 +146,15 @@ void* NCollection_IncAllocator::allocateSlow(const size_t theSize)
     {
       increaseBlockSize();
     }
-    if (myBlockSize < theSize)
+    // more than the size of a block can tell gets a block of its own
+    const size_t aBlockSize = std::max(static_cast<size_t>(myBlockSize), theSize);
+    if (aBlockSize <= std::numeric_limits<unsigned>::max())
     {
-      myBlockSize = static_cast<unsigned>(theSize);
+      myBlockSize = static_cast<unsigned>(aBlockSize);
     }
-    void* aBufferBlock       = Standard::AllocateOptimal(myBlockSize + sizeof(IBlock));
-    aBlock                   = new (aBufferBlock) IBlock(aBufferBlock, myBlockSize);
+    // throws where there is no memory: nothing is linked yet
+    void* aBufferBlock       = Standard::AllocateOptimal(aBlockSize + sizeof(IBlock));
+    aBlock                   = new (aBufferBlock) IBlock(aBufferBlock, aBlockSize);
     aBlock->NextBlock        = myAllocationHeap;
     aBlock->NextOrderedBlock = myOrderedBlocks;
     myOrderedBlocks          = aBlock;
