@@ -101,6 +101,10 @@ static int    continuedEndVertex(const BOPDS_PDS&                     theDS,
                                  const int                            theEnd,
                                  const NCollection_Map<int>&          theMV,
                                  double&                              theDist);
+static void   settleVertexTolerance(const BOPDS_PDS&                             theDS,
+                                    const NCollection_DynamicArray<BOPDS_Curve>& theVC,
+                                    const int                                    theNV,
+                                    const double                                 theTol);
 static bool   evenParameters(const occ::handle<Geom_Curve>&    theC,
                              const double                      theT1,
                              const double                      theT2,
@@ -140,6 +144,17 @@ static bool   onSharedEdge(const BOPDS_PDS&                     theDS,
                            const NCollection_List<int>&         theLE,
                            const double                         theTol,
                            const double                         theDMax);
+static bool   splitBetweenTangents(const BOPDS_PDS&                     theDS,
+                                   const occ::handle<IntTools_Context>& theCtx,
+                                   const TopoDS_Face&                   theF1,
+                                   const TopoDS_Face&                   theF2,
+                                   const BOPDS_Curve&                   theNC,
+                                   const NCollection_Map<int>&          theMV,
+                                   const NCollection_List<int>&         theLE,
+                                   IntTools_Curve                       thePart[2]);
+static bool   onAnotherCurve(const NCollection_DynamicArray<BOPDS_Curve>& theVC,
+                             const int                                    theJ,
+                             const NCollection_Map<int>&                  theNot);
 static bool   lostAlongEdges(const BOPDS_PDS&                     theDS,
                              const occ::handle<IntTools_Context>& theCtx,
                              const TopoDS_Face&                   theF1,
@@ -172,6 +187,7 @@ static void   tangentVerticesNearCurve(const BOPDS_PDS&                        t
                                        const TopoDS_Face&                      theF2,
                                        const BOPDS_Curve&                      theNC,
                                        const NCollection_Map<int>&             theMV,
+                                       const NCollection_Map<int>&             theMVOff,
                                        const NCollection_DataMap<int, double>& theMVTol,
                                        NCollection_List<int>&                  theLV,
                                        NCollection_List<double>&               theLD);
@@ -918,6 +934,56 @@ void BOPAlgo_PaveFiller::MakeBlocks(const Message_ProgressRange& theRange)
     //
     // 2. Treat Curves
     GetStickVertices(nF1, nF2, aMVStick, aMVEF, aMI);
+    // those of them where an edge on a face leaves it
+    const auto aTangentVertices = [&](NCollection_Map<int>& theMVT) {
+      for (const NCollection_Map<int>* pM : {&aMVCommon, &aMVStick, &aMVEF})
+      {
+        for (NCollection_Map<int>::Iterator aItS(*pM); aItS.More(); aItS.Next())
+        {
+          int nVSD = aItS.Value();
+          myDS->HasShapeSD(nVSD, nVSD);
+          if (aMVTangent.Contains(nVSD))
+          {
+            theMVT.Add(aItS.Value());
+          }
+        }
+      }
+    };
+    // a curve along the edges the faces share from one of these to another is
+    // two, before anything is put on it
+    NCollection_Map<int> aMCAgain;
+    if (!aMVTangent.IsEmpty() && !aDMNbCInt.IsBound(aCurInd))
+    {
+      NCollection_Map<int> aMVT;
+      aTangentVertices(aMVT);
+      if (aMVT.Extent() > 1)
+      {
+        NCollection_List<int> aLEShared;
+        sharedEdges(myDS, aMPBOnIn, aMPBCommon, aLEShared);
+        for (j = 0; j < aVC.Length(); ++j)
+        {
+          IntTools_Curve aPart[2];
+          Bnd_Box        aBox[2];
+          if (splitBetweenTangents(myDS, myContext, aF1, aF2, aVC(j), aMVT, aLEShared, aPart)
+              && IntTools_Tools::CheckCurve(aPart[0], aBox[0])
+              && IntTools_Tools::CheckCurve(aPart[1], aBox[1]))
+          {
+            const double aTolC = aVC(j).Tolerance();
+            aVC.Appended();
+            for (int k = 0; k < 2; ++k)
+            {
+              BOPDS_Curve& aNC = aVC.ChangeValue(k == 0 ? j : aVC.Length() - 1);
+              aNC.SetCurve(aPart[k]);
+              aBox[k].Enlarge(aTolC + myFuzzyValue);
+              aNC.SetBox(aBox[k]);
+              aNC.SetTolerance(aTolC);
+              aMCAgain.Add(k == 0 ? j : aVC.Length() - 1);
+            }
+          }
+        }
+        aNbC = aVC.Length();
+      }
+    }
     //
     for (j = 0; j < aNbC; ++j)
     {
@@ -955,18 +1021,7 @@ void BOPAlgo_PaveFiller::MakeBlocks(const Message_ProgressRange& theRange)
     if (!aMVTangent.IsEmpty())
     {
       NCollection_Map<int> aMVT;
-      for (const NCollection_Map<int>* pM : {&aMVCommon, &aMVStick, &aMVEF})
-      {
-        for (NCollection_Map<int>::Iterator aItS(*pM); aItS.More(); aItS.Next())
-        {
-          int nVSD = aItS.Value();
-          myDS->HasShapeSD(nVSD, nVSD);
-          if (aMVTangent.Contains(nVSD))
-          {
-            aMVT.Add(aItS.Value());
-          }
-        }
-      }
+      aTangentVertices(aMVT);
       NCollection_List<int> aLEShared;
       if (!aMVT.IsEmpty())
       {
@@ -1012,6 +1067,10 @@ void BOPAlgo_PaveFiller::MakeBlocks(const Message_ProgressRange& theRange)
             PutPaveOnCurve(theNV, aTolB, aNB, aMI, aMVTol, aDMVLV);
           }
         }
+        else
+        {
+          aMCAgain.Add(theJ);
+        }
         return true;
       };
       NCollection_DynamicArray<int>    aLaterJ, aLaterV;
@@ -1036,9 +1095,40 @@ void BOPAlgo_PaveFiller::MakeBlocks(const Message_ProgressRange& theRange)
           aMCLost.Add(j);
           continue;
         }
+        // one given looser than the faces are has the vertex only as they have it
+        // if it is that near: a line along the edge that turns off at the vertex
+        // is approximated round the turn, by 8e-4 for faces 7e-5 apart, and by
+        // that the vertex would grow to 0.002
+        const double         aTolC = std::max(aNC.Tolerance(), aNC.TangentialTolerance());
+        NCollection_Map<int> aMVOff;
+        for (NCollection_Map<int>::Iterator aItV(aMVT); aItV.More(); aItV.Next())
+        {
+          const int            nV = aItV.Value();
+          const TopoDS_Vertex& aV = TopoDS::Vertex(myDS->Shape(nV));
+          const double         aTol =
+            std::max(aTolFF, aMVTol.IsBound(nV) ? aMVTol(nV) : BRep_Tool::Tolerance(aV));
+          if (aTolC <= 2. * aTol)
+          {
+            continue;
+          }
+          for (NCollection_List<BOPDS_Pave>::Iterator aItP(aNC.PaveBlocks().First()->ExtPaves());
+               aItP.More();
+               aItP.Next())
+          {
+            if (aItP.Value().Index() == nV
+                && BRep_Tool::Pnt(aV).Distance(aNC.Curve().Curve()->Value(aItP.Value().Parameter()))
+                     > 2. * aTol + myFuzzyValue)
+            {
+              aNC.ChangePaveBlock1()->RemoveExtPave(nV);
+              aMVOff.Add(nV);
+              settleVertexTolerance(myDS, aVC, nV, aMVTol.IsBound(nV) ? aMVTol(nV) : aTol);
+              break;
+            }
+          }
+        }
         NCollection_List<int>    aLV;
         NCollection_List<double> aLD;
-        tangentVerticesNearCurve(myDS, myContext, aF1, aF2, aNC, aMVT, aMVTol, aLV, aLD);
+        tangentVerticesNearCurve(myDS, myContext, aF1, aF2, aNC, aMVT, aMVOff, aMVTol, aLV, aLD);
         NCollection_List<double>::Iterator aItD(aLD);
         for (NCollection_List<int>::Iterator aItV(aLV); aItV.More(); aItV.Next(), aItD.Next())
         {
@@ -1070,6 +1160,27 @@ void BOPAlgo_PaveFiller::MakeBlocks(const Message_ProgressRange& theRange)
                          aMI,
                          aMVTol,
                          aDMVLV);
+        }
+      }
+      // the part of a line that was two, and a line cut to end on another, may
+      // be that one once more from end to end: then it is not wanted. Kept, its
+      // ends were vertices beside the other's line, as wide as the two are apart
+      for (NCollection_Map<int>::Iterator aItP(aMCAgain); aItP.More(); aItP.Next())
+      {
+        if (onAnotherCurve(aVC, aItP.Value(), aMCLost))
+        {
+          const occ::handle<BOPDS_PaveBlock>& aPB = aVC(aItP.Value()).ChangePaveBlock1();
+          NCollection_List<int>               aLOff;
+          for (NCollection_List<BOPDS_Pave>::Iterator aItE(aPB->ExtPaves()); aItE.More();
+               aItE.Next())
+          {
+            aLOff.Append(aItE.Value().Index());
+          }
+          for (NCollection_List<int>::Iterator aItV(aLOff); aItV.More(); aItV.Next())
+          {
+            aPB->RemoveExtPave(aItV.Value());
+          }
+          aMCLost.Add(aItP.Value());
         }
       }
       aNbC = aVC.Length();
@@ -3051,33 +3162,44 @@ static void dropStretchedPaves(const BOPDS_PDS&                             theD
     {
       const int nV = aItV.Value();
       aPB1->RemoveExtPave(nV);
-      // as wide as the curves that keep it need
-      const TopoDS_Vertex& aV   = TopoDS::Vertex(theDS->Shape(nV));
-      const gp_Pnt         aPV  = BRep_Tool::Pnt(aV);
-      double               aTol = theMVTol(nV);
-      for (int j = 0; j < theVC.Length(); ++j)
+      settleVertexTolerance(theDS, theVC, nV, theMVTol(nV));
+    }
+  }
+}
+
+//=================================================================================================
+
+// The vertex, taken off a curve, made as wide as the curves that keep it need,
+// theTol at least, if it is wider.
+static void settleVertexTolerance(const BOPDS_PDS&                             theDS,
+                                  const NCollection_DynamicArray<BOPDS_Curve>& theVC,
+                                  const int                                    theNV,
+                                  const double                                 theTol)
+{
+  const TopoDS_Vertex& aV   = TopoDS::Vertex(theDS->Shape(theNV));
+  const gp_Pnt         aPV  = BRep_Tool::Pnt(aV);
+  double               aTol = theTol;
+  for (int j = 0; j < theVC.Length(); ++j)
+  {
+    if (theVC(j).PaveBlocks().IsEmpty())
+    {
+      continue;
+    }
+    for (NCollection_List<BOPDS_Pave>::Iterator aItJ(theVC(j).PaveBlocks().First()->ExtPaves());
+         aItJ.More();
+         aItJ.Next())
+    {
+      if (aItJ.Value().Index() == theNV)
       {
-        if (theVC(j).PaveBlocks().IsEmpty())
-        {
-          continue;
-        }
-        for (NCollection_List<BOPDS_Pave>::Iterator aItJ(theVC(j).PaveBlocks().First()->ExtPaves());
-             aItJ.More();
-             aItJ.Next())
-        {
-          if (aItJ.Value().Index() == nV)
-          {
-            aTol = std::max(aTol,
-                            aPV.Distance(theVC(j).Curve().Curve()->Value(aItJ.Value().Parameter()))
-                              + Precision::Confusion());
-          }
-        }
-      }
-      if (aTol < BRep_Tool::Tolerance(aV))
-      {
-        (*(occ::handle<BRep_TVertex>*)&aV.TShape())->Tolerance(aTol);
+        aTol = std::max(aTol,
+                        aPV.Distance(theVC(j).Curve().Curve()->Value(aItJ.Value().Parameter()))
+                          + Precision::Confusion());
       }
     }
+  }
+  if (aTol < BRep_Tool::Tolerance(aV))
+  {
+    (*(occ::handle<BRep_TVertex>*)&aV.TShape())->Tolerance(aTol);
   }
 }
 
@@ -3415,6 +3537,183 @@ static bool lostAlongEdges(const BOPDS_PDS&                     theDS,
 
 //=================================================================================================
 
+// Whether the curve theVC(theJ) lies on another of them from end to end: 33
+// points evenly along it, each within the two curves' tolerances. Those of
+// theNot are gone.
+static bool onAnotherCurve(const NCollection_DynamicArray<BOPDS_Curve>& theVC,
+                           const int                                    theJ,
+                           const NCollection_Map<int>&                  theNot)
+{
+  const BOPDS_Curve&               aNC = theVC(theJ);
+  const IntTools_Curve&            aIC = aNC.Curve();
+  double                           aT[2];
+  gp_Pnt                           aP[2];
+  NCollection_DynamicArray<double> aTE;
+  if (!aIC.HasBounds() || !aIC.Bounds(aT[0], aT[1], aP[0], aP[1])
+      || !evenParameters(aIC.Curve(), aT[0], aT[1], 33, aTE))
+  {
+    return false;
+  }
+  for (int i = 0; i < theVC.Length(); ++i)
+  {
+    const BOPDS_Curve&    aNCi = theVC(i);
+    const IntTools_Curve& aICi = aNCi.Curve();
+    double                aTi[2];
+    gp_Pnt                aPi[2];
+    if (i == theJ || theNot.Contains(i) || !aICi.HasBounds()
+        || !aICi.Bounds(aTi[0], aTi[1], aPi[0], aPi[1]))
+    {
+      continue;
+    }
+    const double aTol = std::max(aNC.Tolerance(), aNC.TangentialTolerance())
+                        + std::max(aNCi.Tolerance(), aNCi.TangentialTolerance());
+    GeomAPI_ProjectPointOnCurve aProj;
+    aProj.Init(aICi.Curve(), aTi[0], aTi[1]);
+    bool bOn = true;
+    for (int k = 0; k < aTE.Length() && bOn; ++k)
+    {
+      aProj.Perform(aIC.Curve()->Value(aTE(k)));
+      bOn = aProj.NbPoints() && aProj.LowerDistance() <= aTol;
+    }
+    if (bOn)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+//=================================================================================================
+
+// The two parts of a section curve that runs along the edges both faces share
+// (onSharedEdge()) from one tangent vertex of theMV to another and leaves them
+// before the one and after the other. A walking line that comes to a point
+// where the faces are tangent goes on along the edge or on the other branch of
+// their section, which of the two is rounding; so it may take the edge at one
+// such point and leave it at the next, one line for two branches. The pad on a
+// torus (#617, the torus about y, the profile its cut by x = 10) had a line go
+// down one branch, along the profile for 26 and up the other for 1.5. Neither
+// side of it is lost at either vertex, so bridgeToVertex() took it for the
+// line that reached the second vertex already, by its last 1.5, and all before
+// that went, the whole first branch, which no other line had: valid, no error,
+// the common one solid of the two, 8314.52 for 16629.04. (With MSVC; on x86
+// Linux and arm64 the line stopped on the profile, and left it where the two
+// shapes were moved together by some millimetres, one place in four.) Cut at
+// both vertices each part comes to one, as bridgeToVertex() knows them; the
+// run between is the edges', which are there.
+static bool splitBetweenTangents(const BOPDS_PDS&                     theDS,
+                                 const occ::handle<IntTools_Context>& theCtx,
+                                 const TopoDS_Face&                   theF1,
+                                 const TopoDS_Face&                   theF2,
+                                 const BOPDS_Curve&                   theNC,
+                                 const NCollection_Map<int>&          theMV,
+                                 const NCollection_List<int>&         theLE,
+                                 IntTools_Curve                       thePart[2])
+{
+  const IntTools_Curve&                aIC  = theNC.Curve();
+  const occ::handle<Geom_BSplineCurve> aC3D = occ::down_cast<Geom_BSplineCurve>(aIC.Curve());
+  occ::handle<Geom2d_BSplineCurve>     aC2D[2];
+  aC2D[0] = occ::down_cast<Geom2d_BSplineCurve>(aIC.FirstCurve2d());
+  aC2D[1] = occ::down_cast<Geom2d_BSplineCurve>(aIC.SecondCurve2d());
+  if (!aIC.HasBounds() || theLE.IsEmpty() || aC3D.IsNull() || aC3D->IsPeriodic()
+      || (aC2D[0].IsNull() && !aIC.FirstCurve2d().IsNull())
+      || (aC2D[1].IsNull() && !aIC.SecondCurve2d().IsNull()))
+  {
+    return false;
+  }
+  double aT[2];
+  gp_Pnt aP[2];
+  aIC.Bounds(aT[0], aT[1], aP[0], aP[1]);
+  const double aTolR3D = std::max(theNC.Tolerance(), theNC.TangentialTolerance());
+  const double aDMax   = 0.1 * aP[0].Distance(aP[1]);
+  // where it passes the vertices, in the order it does
+  NCollection_List<double> aLT;
+  for (NCollection_Map<int>::Iterator aIt(theMV); aIt.More(); aIt.Next())
+  {
+    const TopoDS_Vertex&        aV  = TopoDS::Vertex(theDS->Shape(aIt.Value()));
+    const gp_Pnt                aPV = BRep_Tool::Pnt(aV);
+    GeomAPI_ProjectPointOnCurve aProj(aPV, aC3D, aT[0], aT[1]);
+    if (!aProj.NbPoints() || aProj.LowerDistance() > aDMax
+        || !facesTogether(theCtx,
+                          theF1,
+                          theF2,
+                          aProj.NearestPoint(),
+                          aPV,
+                          std::max(aTolR3D, BRep_Tool::Tolerance(aV))))
+    {
+      continue;
+    }
+    const double                       aTV = aProj.LowerDistanceParameter();
+    NCollection_List<double>::Iterator aItT(aLT);
+    while (aItT.More() && aItT.Value() < aTV)
+    {
+      aItT.Next();
+    }
+    if (aItT.More())
+    {
+      aLT.InsertBefore(aTV, aItT);
+    }
+    else
+    {
+      aLT.Append(aTV);
+    }
+  }
+  if (aLT.Extent() < 2)
+  {
+    return false;
+  }
+  // whether it leaves the edges between the two parameters
+  const auto isOff = [&](const double theT1, const double theT2) -> bool {
+    NCollection_DynamicArray<double> aTE;
+    if (!evenParameters(aC3D, theT1, theT2, 65, aTE))
+    {
+      return false;
+    }
+    for (int k = 1; k < aTE.Length() - 1; ++k)
+    {
+      const gp_Pnt aPk = aC3D->Value(aTE(k));
+      if (!onSharedEdge(theDS, theCtx, theF1, theF2, aPk, theLE, aTolR3D, aDMax)
+          && theCtx->IsValidPointForFaces(aPk, theF1, theF2, aTolR3D))
+      {
+        return true;
+      }
+    }
+    return false;
+  };
+  NCollection_List<double>::Iterator aItT(aLT);
+  double                             aTA = aItT.Value();
+  for (aItT.Next(); aItT.More(); aItT.Next())
+  {
+    const double aTB = aItT.Value();
+    if (aTB - aTA > Precision::PConfusion() && isOff(aT[0], aTA) && isOff(aTB, aT[1])
+        && !isOff(aTA, aTB))
+    {
+      const double aTP[2][2] = {{aT[0], aTA}, {aTB, aT[1]}};
+      for (int k = 0; k < 2; ++k)
+      {
+        occ::handle<Geom_BSplineCurve> aC3 = occ::down_cast<Geom_BSplineCurve>(aC3D->Copy());
+        aC3->Segment(aTP[k][0], aTP[k][1]);
+        occ::handle<Geom2d_BSplineCurve> aC2[2];
+        for (int i = 0; i < 2; ++i)
+        {
+          if (!aC2D[i].IsNull())
+          {
+            aC2[i] = occ::down_cast<Geom2d_BSplineCurve>(aC2D[i]->Copy());
+            aC2[i]->Segment(aTP[k][0], aTP[k][1]);
+          }
+        }
+        thePart[k] =
+          IntTools_Curve(aC3, aC2[0], aC2[1], aIC.Tolerance(), aIC.TangentialTolerance());
+      }
+      return true;
+    }
+    aTA = aTB;
+  }
+  return false;
+}
+
+//=================================================================================================
+
 // Ends a section curve that runs along the edges both faces share
 // (curveAlongEdges()) at the last vertex put on it, at each end that has
 // none and is itself on one of those edges as far as the faces tell
@@ -3593,8 +3892,11 @@ static bool bridgeToVertex(const BOPDS_PDS&                       theDS,
     }
   }
   gp_Pnt aPC = aC3D->Value(aTV);
-  // done already?
-  for (int i = 0; i < theVC.Length(); ++i)
+  // done already? It ends where the other starts then; the same line once more,
+  // not cut, may pass that very point (1e-7)
+  const bool isEnd =
+    aPC.Distance(aP[0]) <= Precision::Confusion() || aPC.Distance(aP[1]) <= Precision::Confusion();
+  for (int i = 0; i < theVC.Length() && isEnd; ++i)
   {
     const IntTools_Curve& aICi = theVC(i).Curve();
     double                aTi[2];
@@ -3969,7 +4271,8 @@ static bool bridgeToVertex(const BOPDS_PDS&                       theDS,
 
 //=================================================================================================
 
-// The vertices of theMV the section curve passes near where the faces are
+// The vertices of theMV the section curve passes near (not on it already, but
+// for those of theMVOff, taken off it) where the faces are
 // tangent at them: each with the curve's point nearest to it, if the faces
 // stay within the curve's tolerance of each other from there to the vertex
 // (the distance times the sine of the angle between them at the point), as
@@ -3990,6 +4293,7 @@ static void tangentVerticesNearCurve(const BOPDS_PDS&                        the
                                      const TopoDS_Face&                      theF2,
                                      const BOPDS_Curve&                      theNC,
                                      const NCollection_Map<int>&             theMV,
+                                     const NCollection_Map<int>&             theMVOff,
                                      const NCollection_DataMap<int, double>& theMVTol,
                                      NCollection_List<int>&                  theLV,
                                      NCollection_List<double>&               theLD)
@@ -4022,7 +4326,7 @@ static void tangentVerticesNearCurve(const BOPDS_PDS&                        the
       aD  = aProj.LowerDistance();
       aTV = aProj.LowerDistanceParameter();
     }
-    if (aD <= BRep_Tool::Tolerance(aV) + aTolR3D || aD > aDMax)
+    if ((aD <= BRep_Tool::Tolerance(aV) + aTolR3D && !theMVOff.Contains(nV)) || aD > aDMax)
     {
       continue; // on the curve already, or too far
     }
