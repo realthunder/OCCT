@@ -1531,6 +1531,13 @@ void GeomLib::ExtendSurfByLength(occ::handle<Geom_BoundedSurface>& Surface,
       BS = GeomConvert::SurfaceToBSplineSurface(Surface);
     }
   }
+  else
+  {
+    // What is raised in degree and cut open below is a copy: the surface given
+    // may be a face's own (a fillet extends those beside it), which was written
+    // to, the face of the shape the fillet is made of with it.
+    BS = occ::down_cast<Geom_BSplineSurface>(BS->Copy());
+  }
   if (InU && (BS->UDegree() < Continuity + 1))
   {
     BS->IncreaseDegree(Continuity + 1, BS->VDegree());
