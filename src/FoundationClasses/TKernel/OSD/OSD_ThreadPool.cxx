@@ -54,7 +54,14 @@ void OSD_ThreadPool::EnumeratedThread::WakeUp(JobInterface* theJob, bool theToCa
   if (theJob != nullptr && !myIsStarted)
   {
     myIsStarted = true;
-    Run(this);
+    if (!Run(this))
+    {
+      // no such thread (no memory for its stack): the others do its share, as
+      // they take from one range, and nobody waits for it
+      myIsStarted = false;
+      myWakeEvent.Reset();
+      myIdleEvent.Set();
+    }
   }
 }
 
