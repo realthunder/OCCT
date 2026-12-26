@@ -1599,7 +1599,10 @@ void IntWalk_PWalking::Perform(const NCollection_Array1<double>& ParDep,
 
                           if ((aDot1 < 0.0) || (aDot2 < 0.0))
                           {
+                            // no further this way; but the line may go on
+                            // from its first point the other way
                             Arrive = true;
+                            RepartirOuDiviser(DejaReparti, ChoixIso, Arrive);
                             break;
                           }
                         }
