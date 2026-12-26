@@ -877,9 +877,48 @@ void IntWalk_PWalking::Perform(const NCollection_Array1<double>& ParDep,
 
   int aPrevNbPoints = line->NbPoints();
 
+  // The walker may stand: near a point where the surfaces are all but tangent
+  // its steps may go to and fro within the tolerance, with every point new and
+  // good, until RejectIndexMAX stops it (#876 and its copy with one edge
+  // filleted: 250000 points for a line 0.0007 long, a B-spline of 25891 knots,
+  // and a boolean that was not through with the first projections on it after
+  // 17 minutes; upstream the same). A line whose last aNbStandMAX points all
+  // are within the tolerance of the one before them ends at that one. A small
+  // closed line leaves the tolerance and comes back, and is none of these.
+  constexpr int aNbStandMAX  = 500;
+  const double  aSqStand     = myTolTang * myTolTang;
+  int           aStandIndex  = line->NbPoints();
+  gp_Pnt        aStandPoint  = pf;
+  bool          isStandAgain = DejaReparti;
+
   Arrive = false;
   while (!Arrive) // 010
   {
+    const int aNbLinePoints = line->NbPoints();
+    if (isStandAgain != DejaReparti || aNbLinePoints < aStandIndex
+        || line->Value(aNbLinePoints).Value().SquareDistance(aStandPoint) > aSqStand)
+    {
+      isStandAgain = DejaReparti;
+      aStandIndex  = aNbLinePoints;
+      aStandPoint  = line->Value(aNbLinePoints).Value();
+    }
+    else if (aNbLinePoints - aStandIndex >= aNbStandMAX)
+    {
+      for (int i = aNbLinePoints; i > aStandIndex; --i)
+      {
+        line->RemovePoint(i);
+      }
+      myTangentIdx = std::min(myTangentIdx, aStandIndex);
+      Arrive       = true;
+      if (DejaReparti)
+      {
+        break;
+      }
+      RepartirOuDiviser(DejaReparti, ChoixIso, Arrive);
+      LevelOfIterWithoutAppend = 0;
+      aStatus                  = IntWalk_OK;
+    }
+
     aPrevStatus = aStatus;
 
     LevelOfIterWithoutAppend++;
