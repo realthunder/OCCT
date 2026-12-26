@@ -20,6 +20,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <ctime>
+#include <random>
+#include <vector>
 
 namespace
 {
@@ -81,4 +83,70 @@ TEST(BRepMesh_CircleTool_Test, OCC24923_CircumCirclePassesThroughAllVertices)
   const double aFailRate = static_cast<double>(aNbFailed) / static_cast<double>(aNbTests);
   EXPECT_LE(aFailRate, 0.01) << "Too many bad circumscribed circles: " << aNbFailed << " / "
                              << aNbTests;
+}
+
+// The circles a point is in come the last bound first, those over a good part
+// of the face, which are kept once, among those that are put into the cells
+// they cover, and a deleted one does not come. The triangles of a mesh, and
+// their order, are made of that.
+TEST(BRepMesh_CircleTool_Test, Select_LastBoundFirst_LargeCirclesAmongSmall)
+{
+  std::mt19937                           aGen(42);
+  std::uniform_real_distribution<double> aUnit(0., 1.);
+
+  BRepMesh_CircleTool aTool(new NCollection_IncAllocator);
+  aTool.SetMinMaxSize(gp_XY(0., 0.), gp_XY(1., 1.));
+  aTool.SetCellSize(0.05, 0.05);
+
+  struct Circle
+  {
+    gp_XY  Center;
+    double Radius;
+    bool   IsAlive;
+  };
+
+  std::vector<Circle> aCircles(1, {gp_XY(), 0., false}); // indices from 1
+  int                 aNbShot = 0, aNbLarge = 0;
+  for (int aStep = 0; aStep < 3000; ++aStep)
+  {
+    // a triangle, small or thin and with a circle over the whole face
+    const gp_XY aP(aUnit(aGen), aUnit(aGen));
+    const bool  isThin = aStep % 3 == 0;
+    const gp_XY aD1(0.02, isThin ? 0.0001 : 0.001), aD2(0.04, isThin ? 0. : 0.03);
+    Circle      aCircle{gp_XY(), 0., true};
+    ASSERT_TRUE(
+      BRepMesh_CircleTool::MakeCircle(aP, aP + aD1, aP + aD2, aCircle.Center, aCircle.Radius));
+    // the first of them as a mesh that is there already brings them
+    const int anIndex = static_cast<int>(aCircles.size());
+    ASSERT_TRUE(aStep < 100 ? aTool.BindUnordered(anIndex, aP, aP + aD1, aP + aD2)
+                            : aTool.Bind(anIndex, aP, aP + aD1, aP + aD2));
+    aCircles.push_back(aCircle);
+    aNbLarge += aCircle.Radius > 0.5;
+
+    if (aStep % 2 == 0) // half of them go again
+    {
+      const int aGone = 1 + static_cast<int>(aUnit(aGen) * (aCircles.size() - 1));
+      aTool.Delete(aGone);
+      aCircles[aGone].IsAlive = false;
+    }
+
+    const gp_XY      aPoint(aUnit(aGen), aUnit(aGen));
+    std::vector<int> aWant, aGot;
+    for (int i = anIndex; i > 0; --i)
+    {
+      const double aDist = (aPoint - aCircles[i].Center).Modulus();
+      if (aCircles[i].IsAlive && aDist <= aCircles[i].Radius)
+      {
+        aWant.push_back(i);
+      }
+    }
+    for (IMeshData::ListOfInteger::Iterator anIt(aTool.Select(aPoint)); anIt.More(); anIt.Next())
+    {
+      aGot.push_back(anIt.Value());
+    }
+    ASSERT_EQ(aGot, aWant) << "at step " << aStep;
+    aNbShot += static_cast<int>(aGot.size());
+  }
+  EXPECT_GT(aNbLarge, 500);
+  EXPECT_GT(aNbShot, 100000);
 }

@@ -45,7 +45,7 @@ public:
                            const int                                    theReservedSize,
                            const occ::handle<NCollection_IncAllocator>& theAllocator)
       : mySqTolerance(theTolerance * theTolerance),
-        myResIndices(theAllocator),
+        myResIndices(NCollection_BaseAllocator::CommonBaseAllocator()), // emptied for each point
         myCircles(theReservedSize, theAllocator)
   {
   }

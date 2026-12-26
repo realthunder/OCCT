@@ -268,10 +268,10 @@ void BRepMesh_Delaun::InitCirclesTool(const int theCellsCountU, const int theCel
     int                      aNodesIndices[3];
     const BRepMesh_Triangle& aTriangle = myMeshData->GetElement(aTriangleIt.Key());
     myMeshData->ElementNodes(aTriangle, aNodesIndices);
-    myCircles.Bind(aTriangleIt.Key(),
-                   GetVertex(aNodesIndices[0]).Coord(),
-                   GetVertex(aNodesIndices[1]).Coord(),
-                   GetVertex(aNodesIndices[2]).Coord());
+    myCircles.BindUnordered(aTriangleIt.Key(),
+                            GetVertex(aNodesIndices[0]).Coord(),
+                            GetVertex(aNodesIndices[1]).Coord(),
+                            GetVertex(aNodesIndices[2]).Coord());
   }
 }
 

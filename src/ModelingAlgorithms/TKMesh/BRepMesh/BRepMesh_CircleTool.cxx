@@ -21,6 +21,11 @@
 #include <BRepMesh_Circle.hxx>
 #include <BRepMesh_CircleInspector.hxx>
 
+#include <vector>
+
+// The share of the face the box of a circle has at least to be a large one
+static constexpr double THE_LARGE_CIRCLE = 1. / 16.;
+
 //=================================================================================================
 
 BRepMesh_CircleTool::BRepMesh_CircleTool(const occ::handle<NCollection_IncAllocator>& theAllocator)
@@ -46,6 +51,16 @@ BRepMesh_CircleTool::BRepMesh_CircleTool(const int theReservedSize,
 
 void BRepMesh_CircleTool::bind(const int theIndex, const gp_XY& theLocation, const double theRadius)
 {
+  bind(theIndex, theLocation, theRadius, true);
+}
+
+//=================================================================================================
+
+void BRepMesh_CircleTool::bind(const int    theIndex,
+                               const gp_XY& theLocation,
+                               const double theRadius,
+                               const bool   isOrdered)
+{
   BRepMesh_Circle aCirle(theLocation, theRadius);
 
   // compute coords
@@ -57,7 +72,23 @@ void BRepMesh_CircleTool::bind(const int theIndex, const gp_XY& theLocation, con
   gp_XY aMinPnt(aMinX, aMinY);
   gp_XY aMaxPnt(aMaxX, aMaxY);
 
-  myCellFilter.Add(theIndex, aMinPnt, aMaxPnt);
+  // A circle over a good part of the face is put into one cell of its own kind,
+  // which Select() looks at for every point, and not into every cell it covers:
+  // those of the thin triangles between the points of a hole's edge reach over
+  // the whole face, and of a plate with 400 holes of 180 points they took 95 %
+  // of 4.8 GB. Select() puts the two lists together in the order of the
+  // indices, so the index has to be greater than all before it.
+  const gp_XY aFace = myFaceMax - myFaceMin;
+  if (isOrdered && theIndex >= mySelector.Circles().Length()
+      && (aMaxX - aMinX) * (aMaxY - aMinY) >= THE_LARGE_CIRCLE * aFace.X() * aFace.Y()
+      && aFace.X() > 0. && aFace.Y() > 0.)
+  {
+    myCellFilter.Add(theIndex, largeCirclesCell());
+  }
+  else
+  {
+    myCellFilter.Add(theIndex, aMinPnt, aMaxPnt);
+  }
   mySelector.Bind(theIndex, aCirle);
 }
 
@@ -153,6 +184,24 @@ bool BRepMesh_CircleTool::Bind(const int    theIndex,
 
 //=================================================================================================
 
+bool BRepMesh_CircleTool::BindUnordered(const int    theIndex,
+                                        const gp_XY& thePoint1,
+                                        const gp_XY& thePoint2,
+                                        const gp_XY& thePoint3)
+{
+  gp_XY  aLocation;
+  double aRadius;
+  if (!MakeCircle(thePoint1, thePoint2, thePoint3, aLocation, aRadius))
+  {
+    return false;
+  }
+
+  bind(theIndex, aLocation, aRadius, false);
+  return true;
+}
+
+//=================================================================================================
+
 void BRepMesh_CircleTool::Delete(const int theIndex)
 {
   BRepMesh_Circle& aCircle = mySelector.Circle(theIndex);
@@ -167,8 +216,38 @@ void BRepMesh_CircleTool::Delete(const int theIndex)
 IMeshData::ListOfInteger& BRepMesh_CircleTool::Select(const gp_XY& thePoint)
 {
   mySelector.SetPoint(thePoint);
+  myCellFilter.Inspect(largeCirclesCell(), mySelector);
+  IMeshData::ListOfInteger& aShot    = mySelector.GetShotCircles();
+  const int                 aNbLarge = aShot.Extent();
   myCellFilter.Inspect(thePoint, mySelector);
-  return mySelector.GetShotCircles();
+  if (aNbLarge == 0 || aShot.Extent() == aNbLarge)
+  {
+    return aShot;
+  }
+
+  // The last bound first, as in a cell: a large one is older than a small one
+  // only if its index is less.
+  std::vector<int> aLarge, aSmall;
+  aLarge.reserve(aNbLarge);
+  aSmall.reserve(aShot.Extent() - aNbLarge);
+  for (IMeshData::ListOfInteger::Iterator anIt(aShot); anIt.More(); anIt.Next())
+  {
+    (static_cast<int>(aLarge.size()) < aNbLarge ? aLarge : aSmall).push_back(anIt.Value());
+  }
+  std::size_t aL = 0, aS = 0;
+  for (IMeshData::ListOfInteger::Iterator anIt(aShot); anIt.More(); anIt.Next())
+  {
+    const bool isLarge = aS == aSmall.size() || (aL < aLarge.size() && aLarge[aL] > aSmall[aS]);
+    anIt.ChangeValue() = isLarge ? aLarge[aL++] : aSmall[aS++];
+  }
+  return aShot;
+}
+
+//=================================================================================================
+
+gp_XY BRepMesh_CircleTool::largeCirclesCell() const
+{
+  return myFaceMax + (myFaceMax - myFaceMin) * 10.;
 }
 
 //=================================================================================================

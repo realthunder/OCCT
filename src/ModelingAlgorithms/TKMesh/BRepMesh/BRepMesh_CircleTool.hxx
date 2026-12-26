@@ -105,6 +105,13 @@ public:
                             const gp_XY& thePoint2,
                             const gp_XY& thePoint3);
 
+  //! As Bind(), for circles that do not come in the order of their indices.
+  //! They have to be bound before all that do.
+  Standard_EXPORT bool BindUnordered(const int    theIndex,
+                                     const gp_XY& thePoint1,
+                                     const gp_XY& thePoint2,
+                                     const gp_XY& thePoint3);
+
   //! Binds implicit zero circle.
   //! @param theIndex index a zero circle should be bound with.
   Standard_EXPORT void MocBind(const int theIndex);
@@ -123,6 +130,16 @@ private:
   //! @param theLocation location of a circle.
   //! @param theRadius radius of a circle.
   void bind(const int theIndex, const gp_XY& theLocation, const double theRadius);
+
+  //! As above.
+  //! @param isOrdered whether indices only grow from here on.
+  void bind(const int    theIndex,
+            const gp_XY& theLocation,
+            const double theRadius,
+            const bool   isOrdered);
+
+  //! A point of the cell the large circles are in, away from the face.
+  gp_XY largeCirclesCell() const;
 
 private:
   double                                myTolerance;
