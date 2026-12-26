@@ -3541,7 +3541,10 @@ IntWalk_StatusDeflection IntWalk_PWalking::TestDeflection(const IntImp_ConstIsop
       {
         LocalResol = pasuv[choixIso] * tolconf / RefDist;
       }
-      if (pasuv[choixIso] < 2 * LocalResol)
+      // a step longer than the surface is none: the parameter moves no point
+      // there (a pole), and what was measured is the coordinates' rounding
+      const double aRange[4] = {UM1 - Um1, VM1 - Vm1, UM2 - Um2, VM2 - Vm2};
+      if (pasuv[choixIso] < 2 * LocalResol && 2 * LocalResol <= aRange[choixIso])
       {
         pasuv[choixIso] = pasInit[choixIso] = 2 * LocalResol;
       }
