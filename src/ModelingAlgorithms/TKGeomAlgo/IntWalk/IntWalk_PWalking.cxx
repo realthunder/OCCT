@@ -31,6 +31,10 @@
 #include <StdFail_NotDone.hxx>
 #include <NCollection_Array1.hxx>
 
+// So many points within the tolerance of the one before them are a walk that
+// stands in one place, see IntWalk_PWalking::Perform().
+static constexpr int THE_NB_STAND_MAX = 500;
+
 //==================================================================================
 // function : ComputePasInit
 // purpose  : estimate of max step : To avoid abrupt changes during change of isos
@@ -882,14 +886,13 @@ void IntWalk_PWalking::Perform(const NCollection_Array1<double>& ParDep,
   // good, until RejectIndexMAX stops it (#876 and its copy with one edge
   // filleted: 250000 points for a line 0.0007 long, a B-spline of 25891 knots,
   // and a boolean that was not through with the first projections on it after
-  // 17 minutes; upstream the same). A line whose last aNbStandMAX points all
-  // are within the tolerance of the one before them ends at that one. A small
+  // 17 minutes; upstream the same). A line whose last THE_NB_STAND_MAX points
+  // all are within the tolerance of the one before them ends at that one. A small
   // closed line leaves the tolerance and comes back, and is none of these.
-  constexpr int aNbStandMAX  = 500;
-  const double  aSqStand     = myTolTang * myTolTang;
-  int           aStandIndex  = line->NbPoints();
-  gp_Pnt        aStandPoint  = pf;
-  bool          isStandAgain = DejaReparti;
+  const double aSqStand     = myTolTang * myTolTang;
+  int          aStandIndex  = line->NbPoints();
+  gp_Pnt       aStandPoint  = pf;
+  bool         isStandAgain = DejaReparti;
 
   Arrive = false;
   while (!Arrive) // 010
@@ -902,7 +905,7 @@ void IntWalk_PWalking::Perform(const NCollection_Array1<double>& ParDep,
       aStandIndex  = aNbLinePoints;
       aStandPoint  = line->Value(aNbLinePoints).Value();
     }
-    else if (aNbLinePoints - aStandIndex >= aNbStandMAX)
+    else if (aNbLinePoints - aStandIndex >= THE_NB_STAND_MAX)
     {
       for (int i = aNbLinePoints; i > aStandIndex; --i)
       {
@@ -1897,6 +1900,8 @@ bool IntWalk_PWalking::ExtendLineInCommonZone(const IntImp_ConstIsoparametric th
   int                                   parit               = 0;
   int                                   uvit                = 0;
   NCollection_Sequence<IntSurf_PntOn2S> aSeqOfNewPoint;
+  int                                   aStandIndex = 0;
+  gp_Pnt                                aStandPoint;
 
   previousPoint.Parameters(Param(1), Param(2), Param(3), Param(4));
 
@@ -2148,6 +2153,21 @@ bool IntWalk_PWalking::ExtendLineInCommonZone(const IntImp_ConstIsoparametric th
               {
                 aSeqOfNewPoint.Append(previousPoint);
                 nbIterWithoutAppend = 0;
+
+                // the walker may stand here too, see Perform()
+                if (aStandIndex == 0
+                    || previousPoint.Value().SquareDistance(aStandPoint) > myTolTang * myTolTang)
+                {
+                  aStandIndex = aSeqOfNewPoint.Length();
+                  aStandPoint = previousPoint.Value();
+                }
+                else if (aSeqOfNewPoint.Length() - aStandIndex >= THE_NB_STAND_MAX)
+                {
+                  aSeqOfNewPoint.Remove(aStandIndex + 1, aSeqOfNewPoint.Length());
+                  previousPoint = aSeqOfNewPoint.Last();
+                  bStop         = true;
+                  break;
+                }
               }
             }
 
