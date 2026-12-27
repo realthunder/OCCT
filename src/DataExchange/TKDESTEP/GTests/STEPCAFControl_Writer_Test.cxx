@@ -30,6 +30,12 @@
 #include <NCollection_Sequence.hxx>
 #include <STEPCAFControl_Reader.hxx>
 #include <STEPCAFControl_Writer.hxx>
+#include <StepBasic_ConversionBasedUnitAndLengthUnit.hxx>
+#include <StepBasic_MeasureWithUnit.hxx>
+#include <StepBasic_NamedUnit.hxx>
+#include <StepBasic_SiUnitAndLengthUnit.hxx>
+#include <StepBasic_Unit.hxx>
+#include <StepDimTol_GeometricTolerance.hxx>
 #include <StepRepr_CompositeShapeAspect.hxx>
 #include <TCollection_HAsciiString.hxx>
 #include <TDF_Label.hxx>
@@ -579,4 +585,58 @@ TEST(STEPCAFControl_WriterTest, SecondConnectionPointOfDimensionOfOneSide)
   int aNbRead = 0;
   EXPECT_FALSE(readDimension(anOut.str(), aNbRead).IsNull());
   EXPECT_EQ(aNbRead, 1);
+}
+
+// A tolerance in a document without a dimension is in the unit of the file, not in metres: the
+// context the unit is taken from was looked for after the tolerances were written
+TEST(STEPCAFControl_WriterTest, ToleranceWithoutDimensionIsInUnitOfFile)
+{
+  for (const bool isInch : {false, true})
+  {
+    const occ::handle<TDocStd_Document> aDoc = documentOfBox(10.);
+    NCollection_Sequence<TDF_Label>     aDimensions;
+    XCAFDoc_DocumentTool::DimTolTool(aDoc->Main())->GetDimensionLabels(aDimensions);
+    ASSERT_EQ(aDimensions.Length(), 1);
+    aDimensions(1).ForgetAllAttributes();
+
+    DESTEP_Parameters aParams;
+    aParams.WriteSchema = DESTEP_Parameters::WriteMode_StepSchema_AP242DIS;
+    aParams.WriteUnit   = isInch ? UnitsMethods_LengthUnit_Inch : UnitsMethods_LengthUnit_Millimeter;
+    STEPCAFControl_Writer aWriter;
+    aWriter.SetDimTolMode(true);
+    ASSERT_TRUE(aWriter.Transfer(aDoc, aParams, STEPControl_AsIs));
+    std::ostringstream anOut;
+    ASSERT_EQ(aWriter.WriteStream(anOut), IFSelect_RetDone);
+
+    const occ::handle<Interface_InterfaceModel> aModel       = aWriter.Writer().WS()->Model();
+    int                                         aNbTolerance = 0;
+    for (int i = 1; i <= aModel->NbEntities(); ++i)
+    {
+      const occ::handle<StepDimTol_GeometricTolerance> aTolerance =
+        occ::down_cast<StepDimTol_GeometricTolerance>(aModel->Value(i));
+      if (aTolerance.IsNull())
+      {
+        continue;
+      }
+      ++aNbTolerance;
+      const occ::handle<StepBasic_MeasureWithUnit> aMagnitude =
+        occ::down_cast<StepBasic_MeasureWithUnit>(aTolerance->Magnitude());
+      ASSERT_FALSE(aMagnitude.IsNull());
+      const occ::handle<StepBasic_NamedUnit>       aUnit = aMagnitude->UnitComponent().NamedUnit();
+      if (isInch)
+      {
+        EXPECT_NEAR(aMagnitude->ValueComponent(), 0.1 / 25.4, 1.e-9);
+        EXPECT_FALSE(occ::down_cast<StepBasic_ConversionBasedUnitAndLengthUnit>(aUnit).IsNull());
+      }
+      else
+      {
+        EXPECT_NEAR(aMagnitude->ValueComponent(), 0.1, 1.e-9);
+        const occ::handle<StepBasic_SiUnitAndLengthUnit> anSi =
+          occ::down_cast<StepBasic_SiUnitAndLengthUnit>(aUnit);
+        ASSERT_FALSE(anSi.IsNull());
+        EXPECT_TRUE(anSi->HasPrefix() && anSi->Prefix() == StepBasic_spMilli);
+      }
+    }
+    EXPECT_EQ(aNbTolerance, 1);
+  }
 }

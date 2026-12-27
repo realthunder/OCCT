@@ -3829,6 +3829,9 @@ static StepBasic_Unit GetUnit(const occ::handle<StepRepr_RepresentationContext>&
     }
     if (aCurrentUnit.IsNull())
     {
+      Message::SendWarning() << "Warning: STEPCAFControl_Writer: a length is written in metres, "
+                                "no unit was found for it"
+                             << "\n";
       aCurrentUnit = new StepBasic_SiUnitAndLengthUnit;
     }
   }
@@ -10108,6 +10111,23 @@ bool STEPCAFControl_Writer::writeDGTsAP242(const occ::handle<XSControl_WorkSessi
     aModel->AddWithRefs(aCGReprRel);
   }
 
+  // The context: that of a dimension's shape aspect, else -- no dimension, or every item a
+  // graphic of a part whose faces have no entity (a tessellated part) -- the product's own.
+  // The tolerances take the unit of their values from it: found after them, those of a
+  // document without a dimension were in metres. A draughting model without one cannot be
+  // written.
+  for (Interface_EntityIterator aSharingIter = aGraph.Sharings(myGDTCommonPDS);
+       aRC.IsNull() && !myGDTCommonPDS.IsNull() && aSharingIter.More();
+       aSharingIter.Next())
+  {
+    occ::handle<StepShape_ShapeDefinitionRepresentation> aSDR =
+      occ::down_cast<StepShape_ShapeDefinitionRepresentation>(aSharingIter.Value());
+    if (!aSDR.IsNull() && !aSDR->UsedRepresentation().IsNull())
+    {
+      aRC = aSDR->UsedRepresentation()->ContextOfItems();
+    }
+  }
+
   // write Geometric Tolerances
   aDGTLabels.Clear();
   for (NCollection_Map<TDF_Label>::Iterator aLabelIter(myRootLabels); aLabelIter.More();
@@ -10166,20 +10186,6 @@ bool STEPCAFControl_Writer::writeDGTsAP242(const occ::handle<XSControl_WorkSessi
     aModel->AddWithRefs(aRel);
   }
 
-  // The context: a shape aspect's, else -- none written, every item a
-  // graphic of a part whose faces have no entity (a tessellated part) -- the
-  // product's own. A draughting model without one cannot be written.
-  for (Interface_EntityIterator aSharingIter = aGraph.Sharings(myGDTCommonPDS);
-       aRC.IsNull() && !myGDTCommonPDS.IsNull() && aSharingIter.More();
-       aSharingIter.Next())
-  {
-    occ::handle<StepShape_ShapeDefinitionRepresentation> aSDR =
-      occ::down_cast<StepShape_ShapeDefinitionRepresentation>(aSharingIter.Value());
-    if (!aSDR.IsNull() && !aSDR->UsedRepresentation().IsNull())
-    {
-      aRC = aSDR->UsedRepresentation()->ContextOfItems();
-    }
-  }
   if (aRC.IsNull())
   {
     return true;
