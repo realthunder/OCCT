@@ -8518,14 +8518,14 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
     for (It3.Initialize(myVEMap(V)); It3.More() && !trouve; It3.Next())
     {
       E = TopoDS::Edge(It3.Value());
-      if (!E.IsSame(Edge[2]) && (containE(F2, E)))
+      if (!E.IsSame(Edge[nbface]) && (containE(F2, E)))
       {
         trouve = true;
       }
     }
     TopoDS_Vertex Vt, V3, V4;
-    V1 = TopExp::FirstVertex(Edge[2]);
-    V2 = TopExp::LastVertex(Edge[2]);
+    V1 = TopExp::FirstVertex(Edge[nbface]);
+    V2 = TopExp::LastVertex(Edge[nbface]);
     if (V.IsSame(V1))
     {
       Vt = V2;
@@ -8548,7 +8548,7 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
     dist2 = (BRep_Tool::Pnt(Vt)).Distance(BRep_Tool::Pnt(Vtx));
     if (dist2 < dist1)
     {
-      Edge[2] = E;
+      Edge[nbface] = E;
       TopAbs_Orientation ori;
       if (V2.IsSame(V3) || V1.IsSame(V4))
       {
@@ -8558,9 +8558,9 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
       {
         ori = TopAbs::Reverse(CV2.TransitionOnArc());
       }
-      double par = BRep_Tool::Parameter(V, Edge[2]);
+      double par = BRep_Tool::Parameter(V, Edge[nbface]);
       double tol = CV2.Tolerance();
-      CV2.SetArc(tol, Edge[2], par, ori);
+      CV2.SetArc(tol, Edge[nbface], par, ori);
     }
   }
   if (!onecorner)
@@ -9094,11 +9094,15 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
           // splits its wall chamfered at 0.3 with its neighbours' sizes)
           throw Standard_Failure("PerformIntersectionAtEnd : no face on the stripe's side");
         }
-        bool isTangent0 = ChFi3d::IsTangentFaces(Edge[0], F1, Face[0])
+        // the faces between the two sides are three only where the sides are
+        // neighbours round Vtx: with fewer, Face[2] was looked at null (the
+        // foot of a post turned by 45 degrees on the rim of a plate)
+        const bool areThree   = nbface >= 3;
+        bool       isTangent0 = areThree && ChFi3d::IsTangentFaces(Edge[0], F1, Face[0])
                           && !ChFi3d_CoplanarPieces(F1, Face[0], 10 * tolapp3d);
-        bool isTangent1 = ChFi3d::IsTangentFaces(Edge[1], Face[0], Face[1])
+        bool isTangent1 = areThree && ChFi3d::IsTangentFaces(Edge[1], Face[0], Face[1])
                           && !ChFi3d_CoplanarPieces(Face[0], Face[1], 10 * tolapp3d);
-        bool isTangent2 = ChFi3d::IsTangentFaces(Edge[2], Face[1], Face[2])
+        bool isTangent2 = areThree && ChFi3d::IsTangentFaces(Edge[2], Face[1], Face[2])
                           && !ChFi3d_CoplanarPieces(Face[1], Face[2], 10 * tolapp3d);
         if ((isTangent0 || isTangent2) && isTangent1)
         {
@@ -9229,9 +9233,16 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
   }
   else
   {
+    // CV2's edge stands at nbface, which is 2 only where three or four faces
+    // meet at Vtx: taken from 2 it was null with more (five cubes round one
+    // point, two of their outer edges filleted), and the program crashed
+    if (nbface < 1)
+    {
+      throw Standard_Failure("IntersectionAtEnd : too few faces at the vertex");
+    }
+    Edge[1] = Edge[nbface];
     nbface  = 1;
     Face[0] = face;
-    Edge[1] = Edge[2];
   }
 
   NCollection_Array1<double> Pardeb(1, 4), Parfin(1, 4);
@@ -9304,6 +9315,10 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
     if (F.IsNull())
     {
       throw Standard_NullObject("IntersectionAtEnd : Trying to intersect with NULL face");
+    }
+    if (E2.IsNull())
+    {
+      throw Standard_NullObject("IntersectionAtEnd : no edge limits the face at the end");
     }
 
     Sfacemoins1 = BRep_Tool::Surface(F);
