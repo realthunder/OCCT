@@ -11,11 +11,17 @@
 #ifndef _BRepOffset_InsideOut_HeaderFile
 #define _BRepOffset_InsideOut_HeaderFile
 
+#include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
+#include <NCollection_Map.hxx>
+#include <Precision.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
+#include <TopoDS.hxx>
 #include <TopoDS_Shape.hxx>
+#include <TopoDS_Vertex.hxx>
 
 //! A solid that faces outward never becomes one that faces inward: whether
 //! theResult, made of theInput by an operation that keeps a solid a solid,
@@ -80,6 +86,65 @@ inline bool BRepOffset_IsTurnedInsideOut(const TopoDS_Shape& theInput, const Top
     isAnySolid = true;
   }
   return isAnySolid;
+}
+
+//! Whether theResult may be the offset of theInput, inward or outward, by no
+//! less than theLeastOffset: a solid that is closed, faces outward and is
+//! valid need not be it -- the rounded half ball shrunk past its round was
+//! once 33.2974, valid, where 18.4690 is right. Asked of an answer made on a
+//! second attempt (BRepOffset_MakeOffset::MakeOffsetShape), where it costs
+//! nothing that matters:
+//! - its solids weigh less than theInput's for an offset inward, more for one
+//!   outward;
+//! - no vertex of it is nearer to a face of theInput than theLeastOffset,
+//!   within theTol and the vertex's own tolerance.
+//! False too where a distance is not found.
+inline bool BRepOffset_MayBeTheOffset(const TopoDS_Shape& theInput,
+                                      const TopoDS_Shape& theResult,
+                                      const bool          theIsInward,
+                                      const double        theLeastOffset,
+                                      const double        theTol)
+{
+  if (theInput.IsNull() || theResult.IsNull())
+  {
+    return false;
+  }
+  auto aVolumeOf = [](const TopoDS_Shape& theS) {
+    double aVolume = 0.;
+    for (TopExp_Explorer anExp(theS, TopAbs_SOLID); anExp.More(); anExp.Next())
+    {
+      GProp_GProps aG;
+      BRepGProp::VolumeProperties(anExp.Current(), aG);
+      aVolume += aG.Mass();
+    }
+    return aVolume;
+  };
+  const double aVolumeIn  = aVolumeOf(theInput);
+  const double aVolumeOut = aVolumeOf(theResult);
+  if (theIsInward ? aVolumeOut >= aVolumeIn : aVolumeOut <= aVolumeIn)
+  {
+    return false;
+  }
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aSeen;
+  for (TopExp_Explorer aVExp(theResult, TopAbs_VERTEX); aVExp.More(); aVExp.Next())
+  {
+    const TopoDS_Vertex aV = TopoDS::Vertex(aVExp.Current());
+    if (!aSeen.Add(aV))
+    {
+      continue;
+    }
+    const double aLeast =
+      theLeastOffset - Max(theTol, Precision::Confusion()) - BRep_Tool::Tolerance(aV);
+    for (TopExp_Explorer aShExp(theInput, TopAbs_SHELL); aShExp.More(); aShExp.Next())
+    {
+      BRepExtrema_DistShapeShape aDist(aV, aShExp.Current());
+      if (!aDist.IsDone() || aDist.NbSolution() == 0 || aDist.Value() < aLeast)
+      {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 #endif // _BRepOffset_InsideOut_HeaderFile

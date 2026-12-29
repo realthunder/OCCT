@@ -120,6 +120,7 @@
 #include <Precision.hxx>
 #include <Standard_ConstructionError.hxx>
 #include <Standard_NotImplemented.hxx>
+#include <Standard_OutOfMemory.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <TopExp.hxx>
@@ -1040,6 +1041,12 @@ static thread_local bool theIsEverySeamBand = false;
 //! and the split shapes it falls back to.
 static thread_local int theThickSolidDepth = 0;
 
+// The plain offset of a solid: 1 while its first answer and the one by
+// orientation are made (MakeOffsetShape), and whether the answer just made was
+// refused for being inside out.
+static thread_local int  theInsideOutAttempt   = 0;
+static thread_local bool theWasTurnedInsideOut = false;
+
 //=================================================================================================
 
 void BRepOffset_MakeOffset::SetFaces()
@@ -1230,6 +1237,122 @@ static bool WallsCrossAtRemovedFace(
 
 void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRange)
 {
+  const bool isNetOn = theThickSolidDepth == 0 && !myThickening;
+  // An offset that came back inside out is made once more with the loops'
+  // wires taken by the way their edges run (BRepAlgo_LoopByOrientation), as a
+  // thick solid without a valid answer has been since the plate with two
+  // holes. The loops keep every piece of an edge and choose among the regions
+  // the pieces bound; where the offsets of two faces have passed each other --
+  // a face that shrinks to a ridge and beyond -- that region is one like any
+  // other to them, and the face that should be gone stays, turned over. By
+  // orientation it is dropped on a plane and a cylinder. The second answer is
+  // taken where it is a solid facing outward, valid, and may be the offset
+  // (BRepOffset_MayBeTheOffset: lighter than the shape inward, heavier
+  // outward, no vertex nearer to the shape's faces than the offset), and
+  // refused as the first is otherwise -- with offsets of both signs on its
+  // faces always. What had an answer facing outward keeps it: nothing is made
+  // here that was made before.
+  if (isNetOn && theInsideOutAttempt == 0)
+  {
+    struct AttemptScope
+    {
+      AttemptScope() { ++theInsideOutAttempt; }
+
+      ~AttemptScope()
+      {
+        --theInsideOutAttempt;
+        theWasTurnedInsideOut = false;
+      }
+    } anAttemptScope;
+
+    const TopoDS_Shape     aShape                 = myInitialShape;
+    const double           anOffset               = myOffset;
+    const bool             isInter                = myInter;
+    const GeomAbs_JoinType aJoin                  = myJoin;
+    const bool             isLinearizationAllowed = myIsLinearizationAllowed;
+    const NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aFaces = myOriginalFaces;
+    const NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher> aFaceOffsets =
+      myFaceOffset;
+    // (the second attempt has a small part of the progress, and hears a
+    // cancel as the first does)
+    Message_ProgressScope aPS(theRange, nullptr, 10);
+    theWasTurnedInsideOut = false;
+    MakeOffsetShape(aPS.Next(9));
+    // (the flag is the thread's: an offset made and got over within the first
+    // attempt sets it too, and an answer that is done is kept)
+    if (!theWasTurnedInsideOut || myDone)
+    {
+      return;
+    }
+    if (!aPS.More())
+    {
+      // (broken off by the user after the first attempt: that, not its refusal)
+      myError = BRepOffset_UserBreak;
+      return;
+    }
+    theWasTurnedInsideOut            = false;
+    const BRepOffset_Error anError   = myError;
+    bool                   isTaken   = false;
+    double                 aLeast    = std::abs(anOffset);
+    bool                   isOneSign = anOffset != 0.;
+    for (NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher>::Iterator anIt(
+           aFaceOffsets);
+         anIt.More();
+         anIt.Next())
+    {
+      isOneSign = isOneSign && anIt.Value() * anOffset > 0.;
+      aLeast    = std::min(aLeast, std::abs(anIt.Value()));
+    }
+    if (!isOneSign)
+    {
+      return;
+    }
+    try
+    {
+      BRepAlgo_LoopByOrientation aByOrientation;
+      Initialize(aShape,
+                 anOffset,
+                 myTol,
+                 myMode,
+                 isInter,
+                 mySelfInter,
+                 aJoin,
+                 myThickening,
+                 myRemoveIntEdges);
+      AllowLinearization(isLinearizationAllowed);
+      for (int i = 1; i <= aFaces.Extent(); ++i)
+      {
+        AddFace(TopoDS::Face(aFaces(i)));
+      }
+      for (NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher>::Iterator anIt(
+             aFaceOffsets);
+           anIt.More();
+           anIt.Next())
+      {
+        SetOffsetOnFace(TopoDS::Face(anIt.Key()), anIt.Value());
+      }
+      MakeOffsetShape(aPS.Next());
+      isTaken = aPS.More() && myDone && !myOffsetShape.IsNull()
+                && BRepCheck_Analyzer(myOffsetShape).IsValid()
+                && BRepOffset_MayBeTheOffset(aShape, myOffsetShape, anOffset < 0., aLeast, myTol);
+    }
+    catch (Standard_OutOfMemory const&)
+    {
+      throw;
+    }
+    catch (Standard_Failure const&)
+    {
+    }
+    if (!isTaken)
+    {
+      // (broken off by the user: that, not the first attempt's refusal)
+      const bool isBroken = myError == BRepOffset_UserBreak || !aPS.More();
+      myDone              = false;
+      myError             = isBroken ? BRepOffset_UserBreak : anError;
+      myOffsetShape.Nullify();
+    }
+    return;
+  }
   // No offset of a solid is given inside out (BRepOffset_InsideOut.pxx), at every
   // fix level; within a thick solid the offset is a part of the answer, and
   // the answer is looked at there.
@@ -1254,12 +1377,13 @@ void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRang
       }
       if (isTurned)
       {
-        myMO.myDone  = false;
-        myMO.myError = BRepOffset_UnknownError;
+        theWasTurnedInsideOut = true;
+        myMO.myDone           = false;
+        myMO.myError          = BRepOffset_UnknownError;
         myMO.myOffsetShape.Nullify();
       }
     }
-  } anInsideOutNet{*this, theThickSolidDepth == 0 && !myThickening};
+  } anInsideOutNet{*this, isNetOn};
   // No thawed vertex of an earlier computation is put in this one's shells.
   BRepOffset_MakeLoops_ThawedVertices(true);
   // Every band of a periodic face is made by the loops only where
