@@ -15,6 +15,7 @@
 // commercial license or contractual agreement.
 
 #include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepFilletAPI_InsideOut.pxx>
 #include <ChFiDS_ErrorStatus.hxx>
 #include <ChFiDS_FilSpine.hxx>
 #include <ChFiDS_Spine.hxx>
@@ -520,7 +521,9 @@ void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& /*theRange*/)
   // filleted is filleted along it too, the three making the corner -- and
   // where they cannot, left as the two make it
   myBuilder.ComputeWithFlatEndCorners();
-  if (myBuilder.IsDone())
+  // (a result inside out is none, as with an offset)
+  if (myBuilder.IsDone()
+      && !BRepFilletAPI_IsTurnedInsideOut(myBuilder.InputShape(), myBuilder.Shape()))
   {
     Done();
     myShape = myBuilder.Shape();

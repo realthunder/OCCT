@@ -15,6 +15,7 @@
 // commercial license or contractual agreement.
 
 #include <BRepFilletAPI_MakeChamfer.hxx>
+#include <BRepFilletAPI_InsideOut.pxx>
 #include <ChFiDS_Spine.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS_Edge.hxx>
@@ -883,6 +884,12 @@ void BRepFilletAPI_MakeChamfer::Build(const Message_ProgressRange& /*theRange*/)
     {
       std::rethrow_exception(aFailure);
     }
+  }
+  // (a result inside out is none, as with an offset)
+  if (isMade && BRepFilletAPI_IsTurnedInsideOut(myBuilder.InputShape(), myShape))
+  {
+    isMade = false;
+    myShape.Nullify();
   }
   if (isMade)
   {

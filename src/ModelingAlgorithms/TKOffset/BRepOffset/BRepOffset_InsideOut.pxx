@@ -1,0 +1,85 @@
+// Copyright (c) 2026 the Thundereal fork of OCCT
+//
+// This file is part of Open CASCADE Technology software library.
+//
+// This library is free software; you can redistribute it and/or modify it under
+// the terms of the GNU Lesser General Public License version 2.1 as published
+// by the Free Software Foundation, with special exception defined in the file
+// OCCT_LGPL_EXCEPTION.txt. Consult the file LICENSE_LGPL_21.txt included in OCCT
+// distribution for complete text of the license and disclaimer of any warranty.
+
+#ifndef _BRepOffset_InsideOut_HeaderFile
+#define _BRepOffset_InsideOut_HeaderFile
+
+#include <BRepGProp.hxx>
+#include <BRep_Tool.hxx>
+#include <GProp_GProps.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS_Shape.hxx>
+
+//! A solid that faces outward never becomes one that faces inward: whether
+//! theResult, made of theInput by an operation that keeps a solid a solid,
+//! has a closed solid of a volume below nothing where theInput is closed
+//! solids facing outward and nothing else. Such a result is never right, and
+//! BRepCheck calls it valid -- a solid shrunk past what it has room for
+//! comes back done, a closed shell facing inward: a box of 10 by 6 inward,
+//! -8; a pyramid of 20 x 12 x 12 by 1.5 inward, -15.5378; a rounded half
+//! ball shrunk past its round, -2.3073, which the mesher then did not come
+//! back from.
+//!
+//! Each solid of the result by itself: one inside out is not made good by a
+//! larger one beside it. And only where there is a volume to compare: with a
+//! face, an open shell or a wire in theInput beside or in place of its
+//! solids, with a solid of it that is open, or with one given inside out, no
+//! answer is found fault with -- such a shape comes out as it did. The
+//! input is looked at only where the result has such a solid.
+//! (BRepFilletAPI_InsideOut.pxx has the same.)
+inline bool BRepOffset_IsTurnedInsideOut(const TopoDS_Shape& theInput, const TopoDS_Shape& theResult)
+{
+  if (theInput.IsNull() || theResult.IsNull())
+  {
+    return false;
+  }
+  auto aVolumeOfClosed = [](const TopoDS_Shape& theSolid, double& theVolume) {
+    bool isAnyShell = false;
+    for (TopExp_Explorer anExp(theSolid, TopAbs_SHELL); anExp.More(); anExp.Next())
+    {
+      isAnyShell = true;
+      if (!BRep_Tool::IsClosed(anExp.Current()))
+      {
+        return false;
+      }
+    }
+    if (!isAnyShell)
+    {
+      return false;
+    }
+    GProp_GProps aG;
+    BRepGProp::VolumeProperties(theSolid, aG);
+    theVolume = aG.Mass();
+    return true;
+  };
+  bool isAnyTurned = false;
+  for (TopExp_Explorer anExp(theResult, TopAbs_SOLID); anExp.More() && !isAnyTurned; anExp.Next())
+  {
+    double aVolume = 0.;
+    isAnyTurned    = aVolumeOfClosed(anExp.Current(), aVolume) && aVolume < 0.;
+  }
+  if (!isAnyTurned || TopExp_Explorer(theInput, TopAbs_EDGE, TopAbs_SOLID).More())
+  {
+    return false;
+  }
+  bool isAnySolid = false;
+  for (TopExp_Explorer anExp(theInput, TopAbs_SOLID); anExp.More(); anExp.Next())
+  {
+    double aVolume = 0.;
+    if (!aVolumeOfClosed(anExp.Current(), aVolume) || aVolume <= 0.)
+    {
+      return false;
+    }
+    isAnySolid = true;
+  }
+  return isAnySolid;
+}
+
+#endif // _BRepOffset_InsideOut_HeaderFile

@@ -12,6 +12,7 @@ set(OCCT_BRepOffset_FILES
   BRepOffset_Inter2d.cxx
   BRepOffset_Inter2d.hxx
   BRepOffset_Inter3d.cxx
+  BRepOffset_InsideOut.pxx
   BRepOffset_Inter3d.hxx
   BRepOffset_Interval.cxx
   BRepOffset_Interval.hxx

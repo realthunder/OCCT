@@ -15,6 +15,7 @@
 // commercial license or contractual agreement.
 
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
+#include <BRepOffset_InsideOut.pxx>
 #include <TopoDS_Shape.hxx>
 
 //=================================================================================================
@@ -64,6 +65,11 @@ void BRepOffsetAPI_MakeOffsetShape::PerformBySimple(const TopoDS_Shape& theS,
   mySimpleOffsetShape.Perform();
 
   if (!mySimpleOffsetShape.IsDone())
+  {
+    return;
+  }
+  // (nor is the simple offset's, BRepOffset_MakeOffset::MakeOffsetShape)
+  if (BRepOffset_IsTurnedInsideOut(theS, mySimpleOffsetShape.GetResultShape()))
   {
     return;
   }

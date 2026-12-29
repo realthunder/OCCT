@@ -67,6 +67,7 @@
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepOffset_Inter2d.hxx>
+#include <BRepOffset_InsideOut.pxx>
 #include <BRepOffset_Inter3d.hxx>
 #include <BRepOffset_MakeOffset.hxx>
 #include <BRepOffset_Offset.hxx>
@@ -1035,6 +1036,10 @@ static thread_local NCollection_List<TopoDS_Shape> theTubePairs;
 // (BRepAlgo_LoopEverySeamBand, asked for in Intersection3D()).
 static thread_local bool theIsEverySeamBand = false;
 
+//! How deep in thick solids the thread is: one makes others, of the pieces
+//! and the split shapes it falls back to.
+static thread_local int theThickSolidDepth = 0;
+
 //=================================================================================================
 
 void BRepOffset_MakeOffset::SetFaces()
@@ -1225,6 +1230,36 @@ static bool WallsCrossAtRemovedFace(
 
 void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRange)
 {
+  // No offset of a solid is given inside out (BRepOffset_InsideOut.pxx), at every
+  // fix level; within a thick solid the offset is a part of the answer, and
+  // the answer is looked at there.
+  struct InsideOutNet
+  {
+    BRepOffset_MakeOffset& myMO;
+    const bool             myIsOn;
+
+    ~InsideOutNet()
+    {
+      if (!myIsOn || !myMO.myDone)
+      {
+        return;
+      }
+      bool isTurned = false;
+      try
+      {
+        isTurned = BRepOffset_IsTurnedInsideOut(myMO.myInitialShape, myMO.myOffsetShape);
+      }
+      catch (Standard_Failure const&)
+      {
+      }
+      if (isTurned)
+      {
+        myMO.myDone  = false;
+        myMO.myError = BRepOffset_UnknownError;
+        myMO.myOffsetShape.Nullify();
+      }
+    }
+  } anInsideOutNet{*this, theThickSolidDepth == 0 && !myThickening};
   // No thawed vertex of an earlier computation is put in this one's shells.
   BRepOffset_MakeLoops_ThawedVertices(true);
   // Every band of a periodic face is made by the loops only where
@@ -4767,10 +4802,6 @@ static bool HoldsItsShape(
 }
 
 //=================================================================================================
-
-//! How deep in thick solids the thread is: one makes others, of the pieces
-//! and the split shapes it falls back to.
-static thread_local int theThickSolidDepth = 0;
 
 //! The angle up to which an edge of a removed face is closed by a tube in a
 //! thick solid's last attempt (MakeThickSolid): the analysis' weak
