@@ -2220,6 +2220,77 @@ bool IsValidResult(const TopoDS_Shape& theShape, const double theMaxTol)
   return !aRead.IsNull() && BRepCheck_Analyzer(aRead).IsValid();
 }
 
+// The material <theResult> has more than <theInput>, by the faces the two do
+// not share alone: the others are the same in both, and the size of the part
+// does not come into it. The faces of the one and those of the other turned
+// round close together, and are measured at once: BRepGProp takes the volume
+// under a face from the middle of the shape it is given, which has to be one
+// point for all of them.
+double NetVolumeAdded(const TopoDS_Shape& theInput, const TopoDS_Shape& theResult)
+{
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> anOld, aNew;
+  for (TopExp_Explorer exF(theInput, TopAbs_FACE); exF.More(); exF.Next())
+  {
+    anOld.Add(exF.Current());
+  }
+  for (TopExp_Explorer exF(theResult, TopAbs_FACE); exF.More(); exF.Next())
+  {
+    aNew.Add(exF.Current());
+  }
+  BRep_Builder    aBuilder;
+  TopoDS_Compound aChanged;
+  aBuilder.MakeCompound(aChanged);
+  for (TopExp_Explorer exF(theResult, TopAbs_FACE); exF.More(); exF.Next())
+  {
+    if (!anOld.Contains(exF.Current()))
+    {
+      aBuilder.Add(aChanged, exF.Current());
+    }
+  }
+  for (TopExp_Explorer exF(theInput, TopAbs_FACE); exF.More(); exF.Next())
+  {
+    if (!aNew.Contains(exF.Current()))
+    {
+      aBuilder.Add(aChanged, exF.Current().Reversed());
+    }
+  }
+  GProp_GProps aProps;
+  BRepGProp::VolumeProperties(aChanged, aProps);
+  return aProps.Mass();
+}
+
+// Whether the fillets of <theStripes>, all of them along inner edges, leave
+// <theResult> with less material than <theInput>, or all along outer edges
+// with more: a fillet of the one only adds, of the other only takes away. By
+// more than a hundredth of the cube of <theRadius>. False where the edges are
+// of both kinds, or tangent, or chamfered.
+bool IsNetOnWrongSide(const TopoDS_Shape&                                 theInput,
+                      const TopoDS_Shape&                                 theResult,
+                      const NCollection_List<occ::handle<ChFiDS_Stripe>>& theStripes,
+                      const double                                        theRadius)
+{
+  bool isInner = false, isOuter = false;
+  for (NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator itS(theStripes); itS.More();
+       itS.Next())
+  {
+    const occ::handle<ChFiDS_FilSpine> aSp = occ::down_cast<ChFiDS_FilSpine>(itS.Value()->Spine());
+    if (aSp.IsNull())
+    {
+      return false;
+    }
+    const ChFiDS_TypeOfConcavity aType = aSp->GetTypeOfConcavity();
+    isInner                            = isInner || aType == ChFiDS_Concave;
+    isOuter                            = isOuter || aType == ChFiDS_Convex;
+    if ((aType != ChFiDS_Concave && aType != ChFiDS_Convex) || (isInner && isOuter))
+    {
+      return false;
+    }
+  }
+  const double aNet = NetVolumeAdded(theInput, theResult);
+  const double aMin = 0.01 * theRadius * theRadius * theRadius;
+  return isInner ? aNet < -aMin : isOuter && aNet > aMin;
+}
+
 // The normal of <theF>, outward, at its point nearest <theP>.
 gp_Dir OutwardNormalAt(const TopoDS_Face& theF, const gp_Pnt& theP)
 {
@@ -3316,7 +3387,12 @@ void ChFi3d_Builder::ComputeOppositeCorners()
     aRadius = 0.;
   }
   const double aMaxTol = std::max(MaxEdgeTolerance(myShape), 0.05 * aRadius);
-  if (done && IsValidResult(myShapeResult, aMaxTol))
+  // Nor kept where the fillets on the whole take away what they should add, or
+  // the other way: valid and tight, and 0.54 less than a block on a hip roof
+  // had before the fillets of its two feet, which add 4.61; four times of 72,
+  // by the last digit of the mathematics.
+  if (done && IsValidResult(myShapeResult, aMaxTol)
+      && !IsNetOnWrongSide(myShape, myShapeResult, myListStripe, aRadius))
   {
     return;
   }
