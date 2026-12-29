@@ -32,6 +32,8 @@
 #include <BOPTools_AlgoTools3D.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <Geom2d_Curve.hxx>
+#include <Geom_Surface.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_DataMap.hxx>
 #include <gp.hxx>
@@ -203,9 +205,32 @@ static bool tangencySine(const occ::handle<IntTools_Context>& theCtx,
   {
     return false;
   }
-  gp_Dir aNG;
-  BOPTools_AlgoTools3D::GetNormalToFaceOnEdge(theE, theG, theT, aNG, theCtx);
-  theSin = aNF.Normalized().Crossed(gp_Vec(aNG)).Dot(aDT.Normalized());
+  // The normal of the edge's own face, as BOPTools_AlgoTools3D::GetNormalToFaceOnEdge()
+  // has it, but for the points where the face has none: a pole of a sphere, the
+  // apex of a cone, a revolution's point on its axis. There that one throws, and
+  // the throw ended the whole intersection (a ball swung across its axis, a disc
+  // turned about a line through its rim, a Meissner body's cuts).
+  double                    aTolPC;
+  occ::handle<Geom2d_Curve> aC2D;
+  BOPTools_AlgoTools2D::CurveOnSurface(theE, theG, aC2D, aTolPC, theCtx);
+  if (aC2D.IsNull())
+  {
+    return false;
+  }
+  const gp_Pnt2d aP2D = aC2D->Value(theT);
+  gp_Pnt         aPG;
+  gp_Vec         aGU, aGV;
+  BRep_Tool::Surface(theG)->D1(aP2D.X(), aP2D.Y(), aPG, aGU, aGV);
+  if (aGU.SquareMagnitude() < gp::Resolution() || aGV.SquareMagnitude() < gp::Resolution())
+  {
+    return false;
+  }
+  const gp_Vec aNG = aGU.Normalized().Crossed(aGV.Normalized());
+  if (aNG.SquareMagnitude() < gp::Resolution())
+  {
+    return false;
+  }
+  theSin = aNF.Normalized().Crossed(aNG.Normalized()).Dot(aDT.Normalized());
   return true;
 }
 
