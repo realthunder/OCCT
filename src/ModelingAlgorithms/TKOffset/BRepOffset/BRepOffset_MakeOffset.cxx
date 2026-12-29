@@ -5211,7 +5211,11 @@ static bool HasVertexInAWall(
           double aU = 0., aVv = 0.;
           aProj.Parameters(k, aU, aVv);
           gp_Dir aN;
-          BOPTools_AlgoTools3D::GetNormalToSurface(BRep_Tool::Surface(aW.Face), aU, aVv, aN);
+          // (no normal at a pole or an apex of the wall's face: no side there)
+          if (!BOPTools_AlgoTools3D::GetNormalToSurface(BRep_Tool::Surface(aW.Face), aU, aVv, aN))
+          {
+            continue;
+          }
           gp_Vec aOut(aN);
           if (aW.Face.Orientation() == TopAbs_REVERSED)
           {
@@ -6220,10 +6224,14 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
           {
             continue;
           }
-          BOPTools_AlgoTools3D::GetNormalToSurface(BRep_Tool::Surface(anIm),
-                                                   aP2d.X(),
-                                                   aP2d.Y(),
-                                                   aN);
+          // (no normal there: the image is not asked)
+          if (!BOPTools_AlgoTools3D::GetNormalToSurface(BRep_Tool::Surface(anIm),
+                                                        aP2d.X(),
+                                                        aP2d.Y(),
+                                                        aN))
+          {
+            continue;
+          }
           // (the surface BRep_Tool gives of a face is where the face is:
           // its normal is not to be moved by the face's location again --
           // moved twice, the box with its upright and its bottom edges

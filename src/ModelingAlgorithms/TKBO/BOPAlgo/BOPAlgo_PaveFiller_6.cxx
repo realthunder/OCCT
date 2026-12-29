@@ -2729,7 +2729,8 @@ static void getBoundPaves(const BOPDS_DS* theDS, const BOPDS_Curve& theNC, int t
 //=================================================================================================
 
 // The normal of the face's surface at the projection of the point; false if
-// it does not project.
+// it does not project, or projects to where the surface has no normal (a
+// pole, an apex).
 static bool normalAt(const occ::handle<IntTools_Context>& theCtx,
                      const TopoDS_Face&                   theF,
                      const gp_Pnt&                        theP,
@@ -2743,8 +2744,7 @@ static bool normalAt(const occ::handle<IntTools_Context>& theCtx,
   }
   double u, v;
   aPS.LowerDistanceParameters(u, v);
-  BOPTools_AlgoTools3D::GetNormalToSurface(BRep_Tool::Surface(theF), u, v, theN);
-  return true;
+  return BOPTools_AlgoTools3D::GetNormalToSurface(BRep_Tool::Surface(theF), u, v, theN);
 }
 
 //=================================================================================================

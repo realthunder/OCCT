@@ -16,6 +16,7 @@
 
 #include <Adaptor3d_Surface.hxx>
 #include <BOPTools_AlgoTools.hxx>
+#include <BOPTools_AlgoTools2D.hxx>
 #include <BOPTools_AlgoTools3D.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -874,16 +875,32 @@ void BRepOffset_Analyse::TreatTangentFaces(const NCollection_List<TopoDS_Shape>&
 //=================================================================================================
 
 // The normal of theF at the parameter theT of its edge theE, the way the face
-// faces.
-static gp_Dir FaceNormalOnEdge(const TopoDS_Edge& theE, const TopoDS_Face& theF, const double theT)
+// faces; false where the face has none there -- the apex of a cone, a pole
+// of a sphere, a revolution's point on its axis, where
+// BOPTools_AlgoTools3D::GetNormalToFaceOnEdge() makes a direction of a null
+// derivative and throws.
+static bool FaceNormalOnEdge(const TopoDS_Edge& theE,
+                             const TopoDS_Face& theF,
+                             const double       theT,
+                             gp_Dir&            theN)
 {
-  gp_Dir aN;
-  BOPTools_AlgoTools3D::GetNormalToFaceOnEdge(theE, theF, theT, aN);
+  double                    aTolPC = 0.;
+  occ::handle<Geom2d_Curve> aC2D;
+  BOPTools_AlgoTools2D::CurveOnSurface(theE, theF, aC2D, aTolPC);
+  if (aC2D.IsNull())
+  {
+    return false;
+  }
+  const gp_Pnt2d aP2D = aC2D->Value(theT);
+  if (!BOPTools_AlgoTools3D::GetNormalToSurface(BRep_Tool::Surface(theF), aP2D.X(), aP2D.Y(), theN))
+  {
+    return false;
+  }
   if (theF.Orientation() == TopAbs_REVERSED)
   {
-    aN.Reverse();
+    theN.Reverse();
   }
-  return aN;
+  return true;
 }
 
 // A planar face on the closed wire through theEdges, its normal along theDir.
@@ -1195,10 +1212,16 @@ void BRepOffset_Analyse::TreatTangentCaps(
       // The kept face's normal, the same all along the edge: its tangent
       // plane is the strip's.
       const double f = aBAC.FirstParameter(), l = aBAC.LastParameter();
-      const gp_Dir aNrm = FaceNormalOnEdge(aEC, aN, (f + l) / 2.);
+      gp_Dir       aNrm, aNrmAtEnd[2];
+      if (!FaceNormalOnEdge(aEC, aN, (f + l) / 2., aNrm))
+      {
+        continue;
+      }
       if (!isOnSphere
-          && (!aNrm.IsEqual(FaceNormalOnEdge(aEC, aN, f), 10. * Precision::Angular())
-              || !aNrm.IsEqual(FaceNormalOnEdge(aEC, aN, l), 10. * Precision::Angular())))
+          && (!FaceNormalOnEdge(aEC, aN, f, aNrmAtEnd[0])
+              || !FaceNormalOnEdge(aEC, aN, l, aNrmAtEnd[1])
+              || !aNrm.IsEqual(aNrmAtEnd[0], 10. * Precision::Angular())
+              || !aNrm.IsEqual(aNrmAtEnd[1], 10. * Precision::Angular())))
       {
         continue;
       }
@@ -1209,7 +1232,12 @@ void BRepOffset_Analyse::TreatTangentCaps(
       {
         aTan.Reverse();
       }
-      gp_Vec anIn = gp_Vec(FaceNormalOnEdge(aEC, aCF, (f + l) / 2.)) ^ aTan;
+      gp_Dir aNrmOfCap;
+      if (!FaceNormalOnEdge(aEC, aCF, (f + l) / 2., aNrmOfCap))
+      {
+        continue;
+      }
+      gp_Vec anIn = gp_Vec(aNrmOfCap) ^ aTan;
       if (anIn.Magnitude() < gp::Resolution())
       {
         continue;
