@@ -1429,8 +1429,11 @@ void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRang
       {
         isTurned = BRepOffset_IsTurnedInsideOut(myMO.myInitialShape, myMO.myOffsetShape);
       }
-      catch (Standard_Failure const&)
+      catch (...)
       {
+        // (a destructor: nothing leaves it, not std::bad_alloc either, which
+        // an application's allocator may throw in place of the kernel's
+        // Standard_OutOfMemory; the answer is then left as it is)
       }
       if (isTurned)
       {

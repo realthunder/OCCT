@@ -36,6 +36,7 @@
 #include <Standard_ErrorHandler.hxx>
 #include <Standard_Failure.hxx>
 #include <Standard_Macro.hxx>
+#include <Standard_OutOfMemory.hxx>
 #include <iostream>
 #include <iomanip>
 #include <fstream>
@@ -942,6 +943,11 @@ occ::handle<Geom_Curve> GeomTools_CurveSet::ReadCurve(Standard_IStream& IS)
         C = CC;
       }
     }
+  }
+  catch (Standard_OutOfMemory const&)
+  {
+    // (memory that is not there is not a file that cannot be read or written)
+    throw;
   }
   catch (Standard_Failure const& anException)
   {

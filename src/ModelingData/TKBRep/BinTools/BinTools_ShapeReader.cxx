@@ -21,6 +21,7 @@
 #include <BRep_PointOnCurveOnSurface.hxx>
 #include <BRep_PointOnSurface.hxx>
 #include <Standard_ErrorHandler.hxx>
+#include <Standard_OutOfMemory.hxx>
 #include <TopoDS.hxx>
 
 //=================================================================================================
@@ -310,6 +311,11 @@ TopoDS_Shape BinTools_ShapeReader::ReadShape(BinTools_IStream& theStream)
         break;
       }
     }
+  }
+  catch (Standard_OutOfMemory const&)
+  {
+    // (memory that is not there is not a file that cannot be read or written)
+    throw;
   }
   catch (Standard_Failure const& anException)
   {

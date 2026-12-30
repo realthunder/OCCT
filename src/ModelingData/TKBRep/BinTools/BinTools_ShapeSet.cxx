@@ -40,6 +40,7 @@
 #include <Poly_Triangulation.hxx>
 #include <Standard_ErrorHandler.hxx>
 #include <Standard_Integer.hxx>
+#include <Standard_OutOfMemory.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_HArray1.hxx>
 #include <TopoDS.hxx>
@@ -965,6 +966,11 @@ void BinTools_ShapeSet::WriteShape(const TopoDS_Shape& S, Standard_OStream& OS) 
       }
     }
   }
+  catch (Standard_OutOfMemory const&)
+  {
+    // (memory that is not there is not a file that cannot be read or written)
+    throw;
+  }
   catch (Standard_Failure const& anException)
   {
     Standard_SStream aMsg;
@@ -1395,6 +1401,11 @@ void BinTools_ShapeSet::ReadShape(const TopAbs_ShapeEnum T, Standard_IStream& IS
       }
     }
   }
+  catch (Standard_OutOfMemory const&)
+  {
+    // (memory that is not there is not a file that cannot be read or written)
+    throw;
+  }
   catch (Standard_Failure const& anException)
   {
     Standard_SStream aMsg;
@@ -1449,6 +1460,11 @@ void BinTools_ShapeSet::WritePolygonOnTriangulation(Standard_OStream&           
         BinTools::PutBool(OS, false);
       }
     }
+  }
+  catch (Standard_OutOfMemory const&)
+  {
+    // (memory that is not there is not a file that cannot be read or written)
+    throw;
   }
   catch (Standard_Failure const& anException)
   {
@@ -1511,6 +1527,11 @@ void BinTools_ShapeSet::ReadPolygonOnTriangulation(Standard_IStream&            
       myNodes.Add(aPoly);
     }
   }
+  catch (Standard_OutOfMemory const&)
+  {
+    // (memory that is not there is not a file that cannot be read or written)
+    throw;
+  }
   catch (Standard_Failure const& anException)
   {
     Standard_SStream aMsg;
@@ -1559,6 +1580,11 @@ void BinTools_ShapeSet::WritePolygon3D(Standard_OStream&            OS,
         }
       }
     }
+  }
+  catch (Standard_OutOfMemory const&)
+  {
+    // (memory that is not there is not a file that cannot be read or written)
+    throw;
   }
   catch (Standard_Failure const& anException)
   {
@@ -1621,6 +1647,11 @@ void BinTools_ShapeSet::ReadPolygon3D(Standard_IStream& IS, const Message_Progre
 
       myPolygons3D.Add(aPoly);
     }
+  }
+  catch (Standard_OutOfMemory const&)
+  {
+    // (memory that is not there is not a file that cannot be read or written)
+    throw;
   }
   catch (Standard_Failure const& anException)
   {
@@ -1702,6 +1733,11 @@ void BinTools_ShapeSet::WriteTriangulation(Standard_OStream&            OS,
         }
       }
     }
+  }
+  catch (Standard_OutOfMemory const&)
+  {
+    // (memory that is not there is not a file that cannot be read or written)
+    throw;
   }
   catch (Standard_Failure const& anException)
   {
@@ -1797,6 +1833,11 @@ void BinTools_ShapeSet::ReadTriangulation(Standard_IStream&            IS,
 
       myTriangulations.Add(aTriangulation, hasNormals);
     }
+  }
+  catch (Standard_OutOfMemory const&)
+  {
+    // (memory that is not there is not a file that cannot be read or written)
+    throw;
   }
   catch (Standard_Failure const& anException)
   {

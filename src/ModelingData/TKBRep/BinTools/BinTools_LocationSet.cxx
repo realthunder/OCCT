@@ -17,6 +17,7 @@
 #include <BinTools_LocationSet.hxx>
 #include <gp_Vec.hxx>
 #include <Standard_ErrorHandler.hxx>
+#include <Standard_OutOfMemory.hxx>
 #include <TopLoc_Location.hxx>
 
 //=================================================================================================
@@ -183,6 +184,11 @@ void BinTools_LocationSet::Write(Standard_OStream& OS) const
       }
     }
   }
+  catch (Standard_OutOfMemory const&)
+  {
+    // (memory that is not there is not a file that cannot be read or written)
+    throw;
+  }
   catch (Standard_Failure const& anException)
   {
     Standard_SStream aMsg;
@@ -252,6 +258,11 @@ void BinTools_LocationSet::Read(Standard_IStream& IS)
         myMap.Add(L);
       }
     }
+  }
+  catch (Standard_OutOfMemory const&)
+  {
+    // (memory that is not there is not a file that cannot be read or written)
+    throw;
   }
   catch (Standard_Failure const& anException)
   {

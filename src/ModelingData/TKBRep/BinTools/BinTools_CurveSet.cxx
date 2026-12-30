@@ -36,6 +36,7 @@
 #include <gp_Pnt.hxx>
 #include <NCollection_Array1.hxx>
 #include <Standard_Integer.hxx>
+#include <Standard_OutOfMemory.hxx>
 #include <Message_ProgressScope.hxx>
 
 #define LINE 1
@@ -309,6 +310,11 @@ void BinTools_CurveSet::WriteCurve(const occ::handle<Geom_Curve>& C, BinTools_OS
     {
       throw Standard_Failure("UNKNOWN CURVE TYPE");
     }
+  }
+  catch (Standard_OutOfMemory const&)
+  {
+    // (memory that is not there is not a file that cannot be read or written)
+    throw;
   }
   catch (Standard_Failure const& anException)
   {
@@ -620,6 +626,11 @@ Standard_IStream& BinTools_CurveSet::ReadCurve(Standard_IStream& IS, occ::handle
         throw Standard_Failure("UNKNOWN CURVE TYPE");
       }
     }
+  }
+  catch (Standard_OutOfMemory const&)
+  {
+    // (memory that is not there is not a file that cannot be read or written)
+    throw;
   }
   catch (Standard_Failure const& anException)
   {

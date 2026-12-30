@@ -38,6 +38,7 @@
 #include <gp_Pnt.hxx>
 #include <NCollection_Array2.hxx>
 #include <Standard_Integer.hxx>
+#include <Standard_OutOfMemory.hxx>
 #include <NCollection_Array1.hxx>
 #include <Message_ProgressScope.hxx>
 
@@ -378,6 +379,11 @@ void BinTools_SurfaceSet::WriteSurface(const occ::handle<Geom_Surface>& S, BinTo
     {
       throw Standard_Failure("UNKNOWN SURFACE TYPE");
     }
+  }
+  catch (Standard_OutOfMemory const&)
+  {
+    // (memory that is not there is not a file that cannot be read or written)
+    throw;
   }
   catch (Standard_Failure const& anException)
   {
@@ -776,6 +782,11 @@ Standard_IStream& BinTools_SurfaceSet::ReadSurface(Standard_IStream&          IS
       }
       break;
     }
+  }
+  catch (Standard_OutOfMemory const&)
+  {
+    // (memory that is not there is not a file that cannot be read or written)
+    throw;
   }
   catch (Standard_Failure const& anException)
   {

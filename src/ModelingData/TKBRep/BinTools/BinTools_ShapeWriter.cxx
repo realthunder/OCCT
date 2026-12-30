@@ -31,6 +31,7 @@
 #include <BinTools_SurfaceSet.hxx>
 #include <BinTools_OStream.hxx>
 #include <Standard_ErrorHandler.hxx>
+#include <Standard_OutOfMemory.hxx>
 
 //=================================================================================================
 
@@ -262,6 +263,11 @@ void BinTools_ShapeWriter::WriteShape(BinTools_OStream& theStream, const TopoDS_
       }
     }
   }
+  catch (Standard_OutOfMemory const&)
+  {
+    // (memory that is not there is not a file that cannot be read or written)
+    throw;
+  }
   catch (Standard_Failure const& anException)
   {
     Standard_SStream aMsg;
@@ -330,6 +336,11 @@ void BinTools_ShapeWriter::WriteLocation(BinTools_OStream&      theStream,
       theStream << BinTools_ObjectType_LocationEnd;
     }
     myLocationPos.Bind(theLocation, aNewLoc);
+  }
+  catch (Standard_OutOfMemory const&)
+  {
+    // (memory that is not there is not a file that cannot be read or written)
+    throw;
   }
   catch (Standard_Failure const& anException)
   {

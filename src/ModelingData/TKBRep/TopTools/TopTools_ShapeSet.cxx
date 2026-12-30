@@ -515,6 +515,27 @@ void TopTools_ShapeSet::Write(Standard_OStream& OS, const Message_ProgressRange&
   // (issue #346, the Intersection join): valid in memory, invalid read back.
   std::streamsize prec = OS.precision(17);
 
+  // (both given back to the caller's stream also where a throw leaves this
+  // function)
+  struct StreamBack
+  {
+    Standard_OStream&     myStream;
+    const std::locale&    myLocale;
+    const std::streamsize myPrecision;
+
+    ~StreamBack()
+    {
+      try
+      {
+        myStream.precision(myPrecision);
+        myStream.imbue(myLocale);
+      }
+      catch (...)
+      {
+      }
+    }
+  } aStreamBack{OS, anOldLocale, prec};
+
   // write the copyright
   OS << "\n" << THE_ASCII_VERSIONS[myFormatNb] << "\n";
 
@@ -658,6 +679,25 @@ void TopTools_ShapeSet::Read(Standard_IStream& IS, const Message_ProgressRange& 
 {
   // always use C locale for reading shapes
   std::locale anOldLocale = IS.imbue(std::locale::classic());
+
+  // (given back to the caller's stream also where a throw leaves this
+  // function: memory that is not there goes through the readers now)
+  struct LocaleBack
+  {
+    Standard_IStream&  myStream;
+    const std::locale& myLocale;
+
+    ~LocaleBack()
+    {
+      try
+      {
+        myStream.imbue(myLocale);
+      }
+      catch (...)
+      {
+      }
+    }
+  } aLocaleBack{IS, anOldLocale};
 
   Clear();
 
