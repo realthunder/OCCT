@@ -1250,8 +1250,14 @@ void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRang
   // (BRepOffset_MayBeTheOffset: lighter than the shape inward, heavier
   // outward, no vertex nearer to the shape's faces than the offset), and
   // refused as the first is otherwise -- with offsets of both signs on its
-  // faces always. What had an answer facing outward keeps it: nothing is made
-  // here that was made before.
+  // faces always.
+  // The same for an answer that is done and is none, where the shape is closed
+  // solids: no solid where one is due (an open shell); or a sign that faces
+  // have passed each other or that a round face was left standing with no
+  // room, and then a vertex nearer to the shape than the offset. What the
+  // signs do not see keeps its answer: an edge that is neither straight nor a
+  // circle, a spline or an ellipse past its curvature, a cone past its tip
+  // that still gives a solid, a solid of one face.
   if (isNetOn && theInsideOutAttempt == 0)
   {
     struct AttemptScope
@@ -1278,23 +1284,8 @@ void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRang
     Message_ProgressScope aPS(theRange, nullptr, 10);
     theWasTurnedInsideOut = false;
     MakeOffsetShape(aPS.Next(9));
-    // (the flag is the thread's: an offset made and got over within the first
-    // attempt sets it too, and an answer that is done is kept)
-    if (!theWasTurnedInsideOut || myDone)
-    {
-      return;
-    }
-    if (!aPS.More())
-    {
-      // (broken off by the user after the first attempt: that, not its refusal)
-      myError = BRepOffset_UserBreak;
-      return;
-    }
-    theWasTurnedInsideOut            = false;
-    const BRepOffset_Error anError   = myError;
-    bool                   isTaken   = false;
-    double                 aLeast    = std::abs(anOffset);
-    bool                   isOneSign = anOffset != 0.;
+    double aLeast    = std::abs(anOffset);
+    bool   isOneSign = anOffset != 0.;
     for (NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher>::Iterator anIt(
            aFaceOffsets);
          anIt.More();
@@ -1303,10 +1294,75 @@ void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRang
       isOneSign = isOneSign && anIt.Value() * anOffset > 0.;
       aLeast    = std::min(aLeast, std::abs(anIt.Value()));
     }
-    if (!isOneSign)
+    // (the flag is the thread's: an offset made and got over within the first
+    // attempt sets it too, and an answer that is done is not refused by it)
+    const bool isTurned = theWasTurnedInsideOut && !myDone;
+    // An answer that is done and is none: no solid where one is due, or two
+    // faces that have passed each other, or a round face left standing with no
+    // room, and a vertex nearer to the shape than the offset then
+    // (BRepOffset_InsideOut.pxx). The two signs are cheap and ask for the
+    // vertices, which are not. (With faces taken away the answer is an open
+    // shell by its nature, and is left alone.)
+    bool isNoAnswer = false;
+    if (!isTurned && myDone && !myOffsetShape.IsNull() && aFaces.IsEmpty())
+    {
+      try
+      {
+        bool isSuspect = BRepOffset_IsNoSolid(aShape, myOffsetShape);
+        bool hasSign   = false;
+        if (!isSuspect && isOneSign)
+        {
+          NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aResFaces;
+          for (TopExp_Explorer anExp(myOffsetShape, TopAbs_FACE); anExp.More(); anExp.Next())
+          {
+            aResFaces.Add(anExp.Current());
+          }
+          NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher> anOrigin;
+          for (TopExp_Explorer anExp(aShape, TopAbs_FACE); anExp.More(); anExp.Next())
+          {
+            const NCollection_List<TopoDS_Shape> aLIm = Generated(anExp.Current());
+            for (NCollection_List<TopoDS_Shape>::Iterator anIt(aLIm); anIt.More(); anIt.Next())
+            {
+              if (aResFaces.Contains(anIt.Value()) && !anOrigin.IsBound(anIt.Value()))
+              {
+                anOrigin.Bind(anIt.Value(), anExp.Current());
+              }
+            }
+          }
+          hasSign = BRepOffset_HasFacesPassed(aShape, myOffsetShape, anOrigin)
+                    || BRepOffset_HasNoRoom(anOrigin, anOffset, aFaceOffsets, myTol);
+        }
+        if ((isSuspect || hasSign) && BRepOffset_IsClosedSolids(aShape))
+        {
+          isNoAnswer =
+            isSuspect
+            || !BRepOffset_MayBeTheOffset(aShape, myOffsetShape, anOffset < 0., aLeast, myTol);
+        }
+      }
+      catch (Standard_OutOfMemory const&)
+      {
+        throw;
+      }
+      catch (Standard_Failure const&)
+      {
+      }
+    }
+    if (!isTurned && !isNoAnswer)
     {
       return;
     }
+    const BRepOffset_Error anError = isNoAnswer ? BRepOffset_UnknownError : myError;
+    bool                   isTaken = false;
+    if (!aPS.More() || !isOneSign)
+    {
+      // (broken off by the user after the first attempt: that, not a refusal;
+      // with offsets of both signs, or none, a second answer has no judge)
+      myDone  = false;
+      myError = aPS.More() ? anError : BRepOffset_UserBreak;
+      myOffsetShape.Nullify();
+      return;
+    }
+    theWasTurnedInsideOut = false;
     try
     {
       BRepAlgo_LoopByOrientation aByOrientation;
@@ -1333,6 +1389,7 @@ void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRang
       }
       MakeOffsetShape(aPS.Next());
       isTaken = aPS.More() && myDone && !myOffsetShape.IsNull()
+                && !BRepOffset_IsNoSolid(aShape, myOffsetShape)
                 && BRepCheck_Analyzer(myOffsetShape).IsValid()
                 && BRepOffset_MayBeTheOffset(aShape, myOffsetShape, anOffset < 0., aLeast, myTol);
     }

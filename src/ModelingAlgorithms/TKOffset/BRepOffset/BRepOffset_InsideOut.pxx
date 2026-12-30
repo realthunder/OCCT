@@ -11,17 +11,31 @@
 #ifndef _BRepOffset_InsideOut_HeaderFile
 #define _BRepOffset_InsideOut_HeaderFile
 
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
 #include <BRep_Tool.hxx>
+#include <Geom2d_Curve.hxx>
 #include <GProp_GProps.hxx>
+#include <NCollection_DataMap.hxx>
+#include <NCollection_IndexedDataMap.hxx>
+#include <NCollection_List.hxx>
 #include <NCollection_Map.hxx>
 #include <Precision.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Shape.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
 #include <TopoDS_Vertex.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Cylinder.hxx>
+#include <gp_Lin.hxx>
+#include <gp_Sphere.hxx>
+#include <gp_Torus.hxx>
 
 //! A solid that faces outward never becomes one that faces inward: whether
 //! theResult, made of theInput by an operation that keeps a solid a solid,
@@ -88,43 +102,71 @@ inline bool BRepOffset_IsTurnedInsideOut(const TopoDS_Shape& theInput, const Top
   return isAnySolid;
 }
 
-//! Whether theResult may be the offset of theInput, inward or outward, by no
-//! less than theLeastOffset: a solid that is closed, faces outward and is
-//! valid need not be it -- the rounded half ball shrunk past its round was
-//! once 33.2974, valid, where 18.4690 is right. Asked of an answer made on a
-//! second attempt (BRepOffset_MakeOffset::MakeOffsetShape), where it costs
-//! nothing that matters:
-//! - its solids weigh less than theInput's for an offset inward, more for one
-//!   outward;
-//! - no vertex of it is nearer to a face of theInput than theLeastOffset,
-//!   within theTol and the vertex's own tolerance.
-//! False too where a distance is not found.
-inline bool BRepOffset_MayBeTheOffset(const TopoDS_Shape& theInput,
-                                      const TopoDS_Shape& theResult,
-                                      const bool          theIsInward,
-                                      const double        theLeastOffset,
-                                      const double        theTol)
+//! Whether theInput is closed solids facing outward and nothing else: what an
+//! offset is judged against here.
+inline bool BRepOffset_IsClosedSolids(const TopoDS_Shape& theInput)
+{
+  if (theInput.IsNull() || TopExp_Explorer(theInput, TopAbs_EDGE, TopAbs_SOLID).More())
+  {
+    return false;
+  }
+  bool isAnySolid = false;
+  for (TopExp_Explorer anExp(theInput, TopAbs_SOLID); anExp.More(); anExp.Next())
+  {
+    bool isAnyShell = false;
+    for (TopExp_Explorer aShExp(anExp.Current(), TopAbs_SHELL); aShExp.More(); aShExp.Next())
+    {
+      isAnyShell = true;
+      if (!BRep_Tool::IsClosed(aShExp.Current()))
+      {
+        return false;
+      }
+    }
+    GProp_GProps aG;
+    BRepGProp::VolumeProperties(anExp.Current(), aG);
+    if (!isAnyShell || aG.Mass() <= 0.)
+    {
+      return false;
+    }
+    isAnySolid = true;
+  }
+  return isAnySolid;
+}
+
+//! Whether theResult is no solid where one is due: given a solid the offset
+//! makes a solid of every closed shell, so no solid at all is an open shell;
+//! given a compound it answers shells, as upstream does, and a shell that is
+//! not closed is none either. (Of closed solids: BRepOffset_IsClosedSolids,
+//! asked by the caller.)
+inline bool BRepOffset_IsNoSolid(const TopoDS_Shape& theInput, const TopoDS_Shape& theResult)
 {
   if (theInput.IsNull() || theResult.IsNull())
   {
     return false;
   }
-  auto aVolumeOf = [](const TopoDS_Shape& theS) {
-    double aVolume = 0.;
-    for (TopExp_Explorer anExp(theS, TopAbs_SOLID); anExp.More(); anExp.Next())
-    {
-      GProp_GProps aG;
-      BRepGProp::VolumeProperties(anExp.Current(), aG);
-      aVolume += aG.Mass();
-    }
-    return aVolume;
-  };
-  const double aVolumeIn  = aVolumeOf(theInput);
-  const double aVolumeOut = aVolumeOf(theResult);
-  if (theIsInward ? aVolumeOut >= aVolumeIn : aVolumeOut <= aVolumeIn)
+  if (theInput.ShapeType() == TopAbs_SOLID && !TopExp_Explorer(theResult, TopAbs_SOLID).More())
   {
-    return false;
+    return true;
   }
+  for (TopExp_Explorer anExp(theResult, TopAbs_SHELL, TopAbs_SOLID); anExp.More(); anExp.Next())
+  {
+    if (!BRep_Tool::IsClosed(anExp.Current()))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+//! Whether no vertex of theResult is nearer to the faces of theInput than
+//! theLeastOffset, the least of the offsets' absolute values, within theTol
+//! and the vertex's own tolerance. Every point of an offset is that far from
+//! the shape where the offsets have one sign.
+inline bool BRepOffset_KeepsItsDistance(const TopoDS_Shape& theInput,
+                                        const TopoDS_Shape& theResult,
+                                        const double        theLeastOffset,
+                                        const double        theTol)
+{
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aSeen;
   for (TopExp_Explorer aVExp(theResult, TopAbs_VERTEX); aVExp.More(); aVExp.Next())
   {
@@ -145,6 +187,353 @@ inline bool BRepOffset_MayBeTheOffset(const TopoDS_Shape& theInput,
     }
   }
   return true;
+}
+
+//! Whether theResult may be the offset of theInput, closed solids, by offsets
+//! of one sign: lighter than it inward and heavier outward, and no vertex
+//! nearer to its faces than the least offset (BRepOffset_KeepsItsDistance).
+//! The weight is the solids', and the shells' that lie in no solid: given a
+//! compound the offset answers shells.
+//! Not a proof that it is, but a solid that is closed, faces outward and is
+//! valid need not be it either -- the rounded half ball shrunk past its round
+//! was once 33.2974, valid, where 18.4690 is right. The judge of a second
+//! attempt, and of a first one on which a sign has spoken
+//! (BRepOffset_MakeOffset::MakeOffsetShape). False too where a distance is not
+//! found.
+inline bool BRepOffset_MayBeTheOffset(const TopoDS_Shape& theInput,
+                                      const TopoDS_Shape& theResult,
+                                      const bool          theIsInward,
+                                      const double        theLeastOffset,
+                                      const double        theTol)
+{
+  if (theInput.IsNull() || theResult.IsNull())
+  {
+    return false;
+  }
+  auto aVolumeOf = [](const TopoDS_Shape& theS) {
+    double aVolume = 0.;
+    for (TopExp_Explorer anExp(theS, TopAbs_SOLID); anExp.More(); anExp.Next())
+    {
+      GProp_GProps aG;
+      BRepGProp::VolumeProperties(anExp.Current(), aG);
+      aVolume += aG.Mass();
+    }
+    for (TopExp_Explorer anExp(theS, TopAbs_SHELL, TopAbs_SOLID); anExp.More(); anExp.Next())
+    {
+      GProp_GProps aG;
+      BRepGProp::VolumeProperties(anExp.Current(), aG);
+      aVolume += aG.Mass();
+    }
+    return aVolume;
+  };
+  const double aVolumeIn  = aVolumeOf(theInput);
+  const double aVolumeOut = aVolumeOf(theResult);
+  if (aVolumeOut <= 0. || (theIsInward ? aVolumeOut >= aVolumeIn : aVolumeOut <= aVolumeIn))
+  {
+    return false;
+  }
+  return BRepOffset_KeepsItsDistance(theInput, theResult, theLeastOffset, theTol);
+}
+
+//! The direction out of a face across an edge of it, in the face's tangent
+//! plane at the middle of the edge: the same however face and edge are
+//! oriented together. For a straight edge (on a plane, a cylinder or a cone,
+//! where it is the same all along the edge) the direction itself; for a circle
+//! its part along the circle's axis and its part away from the axis, which are
+//! the same all around (on a plane, a sphere, and a cylinder, cone or torus
+//! about the circle's axis). False for anything else.
+inline bool BRepOffset_OutAcross(const TopoDS_Face& theF,
+                                 const TopoDS_Edge& theE,
+                                 bool&              theIsCircle,
+                                 gp_Dir&            theAxis,
+                                 gp_XYZ&            theOut)
+{
+  const BRepAdaptor_Surface aS(theF, false);
+  const GeomAbs_SurfaceType aST = aS.GetType();
+  if (aST != GeomAbs_Plane && aST != GeomAbs_Cylinder && aST != GeomAbs_Cone
+      && aST != GeomAbs_Sphere && aST != GeomAbs_Torus)
+  {
+    return false;
+  }
+  TopoDS_Edge anE;
+  for (TopExp_Explorer anExp(theF, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    if (anExp.Current().IsSame(theE))
+    {
+      if (!anE.IsNull())
+      {
+        return false; // twice in the face: a seam
+      }
+      anE = TopoDS::Edge(anExp.Current());
+    }
+  }
+  if (anE.IsNull() || BRep_Tool::Degenerated(anE))
+  {
+    return false;
+  }
+  const BRepAdaptor_Curve aC(anE);
+  const GeomAbs_CurveType aCT = aC.GetType();
+  if (aCT != GeomAbs_Line && aCT != GeomAbs_Circle)
+  {
+    return false;
+  }
+  double                    aFirst = 0., aLast = 0.;
+  const Handle(Geom2d_Curve) aPC = BRep_Tool::CurveOnSurface(anE, theF, aFirst, aLast);
+  if (aPC.IsNull())
+  {
+    return false;
+  }
+  const gp_Pnt2d aUV = aPC->Value(0.5 * (aFirst + aLast));
+  gp_Pnt         aP, aPOnS;
+  gp_Vec         aD, aDU, aDV;
+  aC.D1(0.5 * (aC.FirstParameter() + aC.LastParameter()), aP, aD);
+  aS.D1(aUV.X(), aUV.Y(), aPOnS, aDU, aDV);
+  gp_Vec aN = aDU.Crossed(aDV);
+  if (aD.Magnitude() < gp::Resolution() || aN.Magnitude() < gp::Resolution())
+  {
+    return false;
+  }
+  if ((anE.Orientation() == TopAbs_REVERSED) != (theF.Orientation() == TopAbs_REVERSED))
+  {
+    aN.Reverse(); // (one of the two turned: the cross product turns)
+  }
+  gp_Vec anOut = aD.Normalized().Crossed(aN.Normalized());
+  if (anOut.Magnitude() < 0.5)
+  {
+    return false;
+  }
+  anOut.Normalize();
+  theIsCircle = aCT == GeomAbs_Circle;
+  if (!theIsCircle)
+  {
+    if (aST != GeomAbs_Plane && aST != GeomAbs_Cylinder && aST != GeomAbs_Cone)
+    {
+      return false;
+    }
+    theOut = anOut.XYZ();
+    return true;
+  }
+  const gp_Circ aCirc = aC.Circle();
+  theAxis             = aCirc.Axis().Direction();
+  gp_Ax1 aSAxis;
+  bool   hasAxis = true;
+  switch (aST)
+  {
+    case GeomAbs_Cylinder:
+      aSAxis = aS.Cylinder().Axis();
+      break;
+    case GeomAbs_Cone:
+      aSAxis = aS.Cone().Axis();
+      break;
+    case GeomAbs_Torus:
+      aSAxis = aS.Torus().Axis();
+      break;
+    default:
+      hasAxis = false;
+  }
+  if (hasAxis
+      && (!aSAxis.Direction().IsParallel(theAxis, 1.e-6)
+          || gp_Lin(aSAxis).Distance(aCirc.Location()) > 1.e-6 * (1. + aCirc.Radius())))
+  {
+    return false;
+  }
+  gp_Vec aRadial(aCirc.Location(), aP);
+  if (aRadial.Magnitude() < gp::Resolution())
+  {
+    return false;
+  }
+  aRadial.Normalize();
+  theOut = gp_XYZ(anOut.Dot(gp_Vec(theAxis)), anOut.Dot(aRadial), 0.);
+  return true;
+}
+
+//! Whether two faces of theInput have passed each other in theResult: an edge
+//! of theResult between the images of two faces that meet in an edge of
+//! theInput, with the image lying on the other side of it than the face lies
+//! of its own (BRepOffset_OutAcross: straight edges and circles). In a right
+//! offset a face that has no room left is gone, never turned over; a solid
+//! turned over along one axis weighs above nothing or below it by how its
+//! faces are held, so the volume does not tell (a box of 20 x 12 x 6 by -3.2:
+//! +30.4640, valid; a trapezoid prism by -2.6: -5.9411 extruded, +5.9411 sewn
+//! from its faces).
+//! theOrigin: a face of theResult -> the face of theInput it is the image of.
+//! A sign only: a part mirrored through an axis, as a post shrunk by more than
+//! its radius, lies on the same side of every edge (BRepOffset_HasNoRoom).
+inline bool BRepOffset_HasFacesPassed(
+  const TopoDS_Shape&                                                             theInput,
+  const TopoDS_Shape&                                                             theResult,
+  const NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>& theOrigin)
+{
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
+    anInEF, aResEF;
+  TopExp::MapShapesAndAncestors(theInput, TopAbs_EDGE, TopAbs_FACE, anInEF);
+  TopExp::MapShapesAndAncestors(theResult, TopAbs_EDGE, TopAbs_FACE, aResEF);
+  for (int i = 1; i <= aResEF.Extent(); ++i)
+  {
+    const NCollection_List<TopoDS_Shape>& aLF = aResEF(i);
+    if (aLF.Extent() != 2 || aLF.First().IsSame(aLF.Last()))
+    {
+      continue;
+    }
+    for (int aSide = 0; aSide < 2; ++aSide)
+    {
+      const TopoDS_Shape& aResA = aSide == 0 ? aLF.First() : aLF.Last();
+      const TopoDS_Shape& aResB = aSide == 0 ? aLF.Last() : aLF.First();
+      const TopoDS_Shape* anA   = theOrigin.Seek(aResA);
+      const TopoDS_Shape* aB    = theOrigin.Seek(aResB);
+      if (anA == nullptr || aB == nullptr || anA->IsSame(*aB))
+      {
+        continue;
+      }
+      bool   isResCircle = false;
+      gp_Dir aResAxis;
+      gp_XYZ anOutRes;
+      if (!BRepOffset_OutAcross(TopoDS::Face(aResA),
+                                TopoDS::Edge(aResEF.FindKey(i)),
+                                isResCircle,
+                                aResAxis,
+                                anOutRes))
+      {
+        continue;
+      }
+      // The edges the two origins share: two faces may meet in several, lying
+      // either way (a slot's wall meets the cylinder it is cut in at both its
+      // ends), so the image is on the wrong side only where it lies as none
+      // of them does.
+      bool isAnyAgainst = false, isAnyWith = false;
+      for (TopExp_Explorer anExp(*anA, TopAbs_EDGE); anExp.More(); anExp.Next())
+      {
+        const NCollection_List<TopoDS_Shape>* aLFIn = anInEF.Seek(anExp.Current());
+        if (aLFIn == nullptr)
+        {
+          continue;
+        }
+        bool isShared = false;
+        for (NCollection_List<TopoDS_Shape>::Iterator anIt(*aLFIn); anIt.More(); anIt.Next())
+        {
+          isShared = isShared || anIt.Value().IsSame(*aB);
+        }
+        bool   isInCircle = false;
+        gp_Dir anInAxis;
+        gp_XYZ anOutIn;
+        if (!isShared
+            || !BRepOffset_OutAcross(TopoDS::Face(*anA),
+                                     TopoDS::Edge(anExp.Current()),
+                                     isInCircle,
+                                     anInAxis,
+                                     anOutIn)
+            || isInCircle != isResCircle)
+        {
+          continue;
+        }
+        if (isInCircle)
+        {
+          if (!anInAxis.IsParallel(aResAxis, 1.e-6))
+          {
+            continue;
+          }
+          if (anInAxis.Dot(aResAxis) < 0.)
+          {
+            anOutIn.SetX(-anOutIn.X());
+          }
+        }
+        const double aDot = anOutIn.Dot(anOutRes);
+        isAnyAgainst      = isAnyAgainst || aDot < -0.5;
+        isAnyWith         = isAnyWith || aDot > 0.5;
+      }
+      if (isAnyAgainst && !isAnyWith)
+      {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+//! Whether a round face of theInput that has no room left is still there in
+//! theResult: a cylinder, a sphere or the tube of a torus moved towards its
+//! own axis by its radius or more has no offset, and where it has an image all
+//! the same that is the face mirrored through its axis.
+//! theOrigin as above; theOffset the offset of every face that has none of its
+//! own in theFaceOffsets (positive outward).
+inline bool BRepOffset_HasNoRoom(
+  const NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>& theOrigin,
+  const double                                                                    theOffset,
+  const NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher>&       theFaceOffsets,
+  const double                                                                    theTol)
+{
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aSeen;
+  for (NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>::Iterator anIt(
+         theOrigin);
+       anIt.More();
+       anIt.Next())
+  {
+    const TopoDS_Face aF = TopoDS::Face(anIt.Value());
+    if (!aSeen.Add(aF))
+    {
+      continue;
+    }
+    const BRepAdaptor_Surface aS(aF, true);
+    const GeomAbs_SurfaceType aST = aS.GetType();
+    if (aST != GeomAbs_Cylinder && aST != GeomAbs_Sphere && aST != GeomAbs_Torus)
+    {
+      continue;
+    }
+    const double aU = 0.5 * (aS.FirstUParameter() + aS.LastUParameter());
+    const double aV = 0.5 * (aS.FirstVParameter() + aS.LastVParameter());
+    gp_Pnt       aP;
+    gp_Vec       aDU, aDV;
+    aS.D1(aU, aV, aP, aDU, aDV);
+    gp_Vec aN = aDU.Crossed(aDV);
+    if (aN.Magnitude() < gp::Resolution())
+    {
+      continue;
+    }
+    if (aF.Orientation() == TopAbs_REVERSED)
+    {
+      aN.Reverse();
+    }
+    double aRadius = 0.;
+    gp_Vec aFromAxis;
+    if (aST == GeomAbs_Cylinder)
+    {
+      const gp_Cylinder aCyl = aS.Cylinder();
+      aRadius                = aCyl.Radius();
+      const gp_Vec aTo(aCyl.Location(), aP);
+      const gp_Vec anAx(aCyl.Axis().Direction());
+      aFromAxis = aTo - anAx * aTo.Dot(anAx);
+    }
+    else if (aST == GeomAbs_Sphere)
+    {
+      aRadius   = aS.Sphere().Radius();
+      aFromAxis = gp_Vec(aS.Sphere().Location(), aP);
+    }
+    else
+    {
+      const gp_Torus aTor = aS.Torus();
+      aRadius             = aTor.MinorRadius();
+      const gp_Vec aTo(aTor.Location(), aP);
+      const gp_Vec anAx(aTor.Axis().Direction());
+      gp_Vec       aFlat = aTo - anAx * aTo.Dot(anAx);
+      if (aFlat.Magnitude() < gp::Resolution())
+      {
+        continue;
+      }
+      aFromAxis = aTo - aFlat.Normalized() * aTor.MajorRadius();
+    }
+    if (aFromAxis.Magnitude() < gp::Resolution())
+    {
+      continue;
+    }
+    const double* anOwn    = theFaceOffsets.Seek(aF);
+    const double  anOffset = anOwn != nullptr ? *anOwn : theOffset;
+    const double  aNew     = aN.Dot(aFromAxis) > 0. ? aRadius + anOffset : aRadius - anOffset;
+    if (aNew <= Max(theTol, Precision::Confusion()))
+    {
+      return true;
+    }
+  }
+  return false;
 }
 
 #endif // _BRepOffset_InsideOut_HeaderFile
