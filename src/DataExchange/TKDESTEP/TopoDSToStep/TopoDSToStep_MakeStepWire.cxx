@@ -21,12 +21,14 @@
 #include <Geom2d_Curve.hxx>
 #include <Geom2d_Line.hxx>
 #include <ShapeAnalysis_Edge.hxx>
+#include <ShapeExtend_WireData.hxx>
 #include <ShapeFix_Wire.hxx>
 #include <StdFail_NotDone.hxx>
 #include <StepData_Factors.hxx>
 #include <StepShape_EdgeLoop.hxx>
 #include <StepShape_OrientedEdge.hxx>
 #include <NCollection_Array1.hxx>
+#include <NCollection_DataMap.hxx>
 #include <NCollection_HArray1.hxx>
 #include <StepShape_PolyLoop.hxx>
 #include <StepShape_TopologicalRepresentationItem.hxx>
@@ -37,13 +39,48 @@
 #include <NCollection_Sequence.hxx>
 #include <TopExp.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <TopoDS_Wire.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDSToStep_MakeStepEdge.hxx>
 #include <TopoDSToStep_MakeStepVertex.hxx>
 #include <TopoDSToStep_MakeStepWire.hxx>
 #include <TopoDSToStep_Tool.hxx>
 #include <Transfer_FinderProcess.hxx>
 #include <TransferBRep_ShapeMapper.hxx>
+
+//! Whether theOrdered has an edge the other way round than theWire has it,
+//! of the edges the wire has once: an order of the wire's edges may change
+//! their places, and the loop is the wire's only while their senses stay.
+static bool hasTurnedEdge(const occ::handle<ShapeExtend_WireData>& theOrdered,
+                          const TopoDS_Wire&                       theWire)
+{
+  // the edges of the wire as it has them; none for an edge it has twice
+  NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher> aStored;
+  for (TopoDS_Iterator anIt(theWire); anIt.More(); anIt.Next())
+  {
+    TopoDS_Shape* anEdge = aStored.ChangeSeek(anIt.Value());
+    if (anEdge == nullptr)
+    {
+      aStored.Bind(anIt.Value(), anIt.Value());
+    }
+    else
+    {
+      anEdge->Nullify();
+    }
+  }
+  for (int i = 1; i <= theOrdered->NbEdges(); ++i)
+  {
+    const TopoDS_Edge   anEdge      = theOrdered->Edge(i);
+    const TopoDS_Shape* aStoredEdge = aStored.Seek(anEdge);
+    if (aStoredEdge != nullptr && !aStoredEdge->IsNull()
+        && aStoredEdge->Orientation() != anEdge.Orientation())
+    {
+      return true;
+    }
+  }
+  return false;
+}
 
 //=================================================================================================
 
@@ -177,6 +214,34 @@ void TopoDSToStep_MakeStepWire::Init(const TopoDS_Wire&                         
     // for toroidal like surfaces we need to use both (3d and 2d) mode to correctly reorder the
     // edges
     STW->FixReorder(true);
+    // On a surface closed both ways that order goes by the ends of the edges on
+    // the surface too, and turns round an edge that does not follow there. The
+    // edges of a wire that its face holds REVERSED, taken as they are stored,
+    // do not follow each other on the surface where the wire has a seam: turned
+    // with the wire, a seam edge changes its side of the surface with its
+    // sense, and so stays where it was while the other edges turn. Begun at
+    // the seam, the order then turned those round, and the loop written was
+    // the wire as the face has it, which the face's bound, made of the wire's
+    // orientation, reversed once more: the face of a round on a torus,
+    // left-handed until ShapeCustom::DirectFaces() turned its surface and its
+    // wires, was written with its outline running the wrong way, the rest of
+    // the torus by ISO 10303-42 (a cylinder with its lower edge rounded). Such
+    // a wire is put in order the way the face has it, where its edges do
+    // follow each other, and then taken backward again: the edges as they are
+    // stored, in an order in which they follow each other. (A seam's two
+    // edges turned are the seam still, and such an order is kept.)
+    if (aWire.Orientation() == TopAbs_REVERSED && hasTurnedEdge(STW->WireData(), ForwardWire))
+    {
+      occ::handle<ShapeFix_Wire> aTurned =
+        new ShapeFix_Wire(ForwardWire, aTool.CurrentFace(), Precision::Confusion());
+      aTurned->WireData()->Reverse();
+      aTurned->FixReorder(true);
+      aTurned->WireData()->Reverse();
+      if (!hasTurnedEdge(aTurned->WireData(), ForwardWire))
+      {
+        STW = aTurned;
+      }
+    }
     occ::handle<ShapeExtend_WireData> anExtWire = STW->WireData();
 
     //: abv 04.05.00: CAX-IF TRJ4: writing complete sphere with single vertex_loop
