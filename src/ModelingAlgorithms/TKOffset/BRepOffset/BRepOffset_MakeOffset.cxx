@@ -1066,8 +1066,22 @@ struct EdgeAcrossTurnedFace
 
 //! The edges of the computations of this thread that lie across a face the
 //! offset turned inside out, from BuildOffsetByArc() to
-//! dropEdgesBeyondNewEdges(), which takes its owner's away.
+//! dropEdgesBeyondNewEdges(), which takes its owner's away. A computation
+//! that ends before that, by a return or an exception, takes its own away as
+//! it leaves MakeOffsetShape() (forgetEdgesAcrossTurnedFaces): none stays
+//! behind to hold faces and edges alive, or to be met by another computation
+//! at the same address.
 static thread_local std::vector<EdgeAcrossTurnedFace> theEdgesAcrossTurnedFaces;
+
+//! Takes away the edges across turned faces that theOwner noted.
+static void forgetEdgesAcrossTurnedFaces(const BRepOffset_MakeOffset* theOwner)
+{
+  for (std::vector<EdgeAcrossTurnedFace>::iterator anIt = theEdgesAcrossTurnedFaces.begin();
+       anIt != theEdgesAcrossTurnedFaces.end();)
+  {
+    anIt = anIt->myOwner == theOwner ? theEdgesAcrossTurnedFaces.erase(anIt) : anIt + 1;
+  }
+}
 
 //! Whether theE is a whole closed edge with no more than one point of
 //! vertices on it: one vertex at both ends, and the vertices put on it
@@ -1112,6 +1126,12 @@ static bool isWholeClosedEdge(const TopoDS_Edge& theE, const occ::handle<BRepAlg
 //! Whether theE lies on theF wholly on the side that theCut, an edge of theF
 //! oriented as the face has it, cuts away: the face keeps what is on the left
 //! of its edges, in its parameters, and theE is all on the right of theCut.
+//! The side of a point is taken at the nearest of the cut's points, the
+//! periods of the surface taken off the way to it. On a surface periodic both
+//! ways (a torus) one closed edge does not divide the face, and "on the right
+//! of it" is the nearer way round only: there theE counts as cut away only
+//! within a quarter of each period of the cut, and further off the answer is
+//! no.
 static bool isCutAwayBy(const TopoDS_Face& theF, const TopoDS_Edge& theE, const TopoDS_Edge& theCut)
 {
   const TopoDS_Face               aFF = TopoDS::Face(theF.Oriented(TopAbs_FORWARD));
@@ -1125,6 +1145,7 @@ static bool isCutAwayBy(const TopoDS_Face& theF, const TopoDS_Edge& theE, const 
   BRepAdaptor_Surface   aS(aFF, false);
   const double          aUPeriod = aS.IsUPeriodic() ? aS.UPeriod() : 0.;
   const double          aVPeriod = aS.IsVPeriodic() ? aS.VPeriod() : 0.;
+  const bool            isTwice  = aUPeriod > 0. && aVPeriod > 0.;
   const double          aSign    = theCut.Orientation() == TopAbs_REVERSED ? -1. : 1.;
   const int             aNbCut = 48, aNbE = 12;
   std::vector<gp_Pnt2d> aP(aNbCut);
@@ -1136,7 +1157,7 @@ static bool isCutAwayBy(const TopoDS_Face& theF, const TopoDS_Edge& theE, const 
   for (int j = 0; j < aNbE; ++j)
   {
     const gp_Pnt2d aQ    = aC1->Value(aF1 + (aL1 - aF1) * (j + 0.5) / aNbE);
-    double         aBest = RealLast(), aSide = 0.;
+    double         aBest = RealLast(), aSide = 0., aBestDU = 0., aBestDV = 0.;
     for (int i = 0; i < aNbCut; ++i)
     {
       double aDU = aQ.X() - aP[i].X(), aDV = aQ.Y() - aP[i].Y();
@@ -1151,11 +1172,17 @@ static bool isCutAwayBy(const TopoDS_Face& theF, const TopoDS_Edge& theE, const 
       const double aD2 = aDU * aDU + aDV * aDV;
       if (aD2 < aBest)
       {
-        aBest = aD2;
-        aSide = aSign * (-aT[i].Y() * aDU + aT[i].X() * aDV);
+        aBest   = aD2;
+        aSide   = aSign * (-aT[i].Y() * aDU + aT[i].X() * aDV);
+        aBestDU = aDU;
+        aBestDV = aDV;
       }
     }
     if (aBest < Precision::PConfusion() * Precision::PConfusion() || aSide >= 0.)
+    {
+      return false;
+    }
+    if (isTwice && (std::abs(aBestDU) > 0.25 * aUPeriod || std::abs(aBestDV) > 0.25 * aVPeriod))
     {
       return false;
     }
@@ -1475,6 +1502,15 @@ static bool WallsCrossAtRemovedFace(
 
 void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRange)
 {
+  // The edges across turned faces that this computation notes go with it
+  // however it ends: by a return before dropEdgesBeyondNewEdges(), or by an
+  // exception.
+  struct TurnedEdgesScope
+  {
+    const BRepOffset_MakeOffset* myOwner;
+
+    ~TurnedEdgesScope() { forgetEdgesAcrossTurnedFaces(myOwner); }
+  } aTurnedEdgesScope{this};
   const bool isNetOn = theThickSolidDepth == 0 && !myThickening;
   // An offset that came back inside out is made once more with the loops'
   // wires taken by the way their edges run (BRepAlgo_LoopByOrientation), as a
@@ -9294,13 +9330,9 @@ void BRepOffset_MakeOffset::BuildOffsetByArc(const Message_ProgressRange& theRan
   NCollection_List<TopoDS_Shape>::Iterator               itLF;
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> Done;
   Message_ProgressScope                                  aPSOuter(theRange, nullptr, 10);
-  // Edges across turned faces a computation at this address left behind, ended
-  // before dropEdgesBeyondNewEdges().
-  for (std::vector<EdgeAcrossTurnedFace>::iterator anOldIt = theEdgesAcrossTurnedFaces.begin();
-       anOldIt != theEdgesAcrossTurnedFaces.end();)
-  {
-    anOldIt = anOldIt->myOwner == this ? theEdgesAcrossTurnedFaces.erase(anOldIt) : anOldIt + 1;
-  }
+  // (none of this computation's is there: each takes its own away as it
+  // leaves MakeOffsetShape(); the second net)
+  forgetEdgesAcrossTurnedFaces(this);
   //--------------------------------------------------------
   // Construction of faces parallel to initial faces
   //--------------------------------------------------------
