@@ -117,6 +117,9 @@
 #include <gp_Pnt.hxx>
 #include <GProp_GProps.hxx>
 #include <IntTools_FClass2d.hxx>
+#include <Geom2d_Curve.hxx>
+#include <gp_Pnt2d.hxx>
+#include <gp_Vec2d.hxx>
 #include <Precision.hxx>
 #include <Standard_ConstructionError.hxx>
 #include <Standard_NotImplemented.hxx>
@@ -154,6 +157,7 @@
 #include <algorithm>
 #include <climits>
 #include <cstdio>
+#include <cmath>
 #include <vector>
 // POP for NT
 #ifdef OCCT_DEBUG
@@ -1047,6 +1051,240 @@ static thread_local int theThickSolidDepth = 0;
 static thread_local int  theInsideOutAttempt   = 0;
 static thread_local bool theWasTurnedInsideOut = false;
 
+namespace
+{
+//! An edge an offset face was given (BuildOffsetByArc) although the face
+//! across it was turned inside out by the offset, or shrunk to nothing, and
+//! is not stored.
+struct EdgeAcrossTurnedFace
+{
+  const BRepOffset_MakeOffset* myOwner;
+  TopoDS_Face                  myFace;
+  TopoDS_Edge                  myEdge;
+};
+} // namespace
+
+//! The edges of the computations of this thread that lie across a face the
+//! offset turned inside out, from BuildOffsetByArc() to
+//! dropEdgesBeyondNewEdges(), which takes its owner's away.
+static thread_local std::vector<EdgeAcrossTurnedFace> theEdgesAcrossTurnedFaces;
+
+//! Whether theE is a whole closed edge with no more than one point of
+//! vertices on it: one vertex at both ends, and the vertices put on it
+//! since (BRepAlgo_AsDes) all at one point, the one where a closed edge ends.
+static bool isWholeClosedEdge(const TopoDS_Edge& theE, const occ::handle<BRepAlgo_AsDes>& theAsDes)
+{
+  TopoDS_Vertex aV1, aV2;
+  TopExp::Vertices(theE, aV1, aV2);
+  if (aV1.IsNull() || !aV1.IsSame(aV2))
+  {
+    return false;
+  }
+  if (!theAsDes->HasDescendant(theE))
+  {
+    return true;
+  }
+  bool   isFirst = true;
+  gp_Pnt aP0;
+  double aTol0 = 0.;
+  for (NCollection_List<TopoDS_Shape>::Iterator anIt(theAsDes->Descendant(theE)); anIt.More();
+       anIt.Next())
+  {
+    if (anIt.Value().ShapeType() != TopAbs_VERTEX)
+    {
+      return false;
+    }
+    const TopoDS_Vertex& aV = TopoDS::Vertex(anIt.Value());
+    if (isFirst)
+    {
+      aP0     = BRep_Tool::Pnt(aV);
+      aTol0   = BRep_Tool::Tolerance(aV);
+      isFirst = false;
+    }
+    else if (aP0.Distance(BRep_Tool::Pnt(aV)) > aTol0 + BRep_Tool::Tolerance(aV))
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+//! Whether theE lies on theF wholly on the side that theCut, an edge of theF
+//! oriented as the face has it, cuts away: the face keeps what is on the left
+//! of its edges, in its parameters, and theE is all on the right of theCut.
+static bool isCutAwayBy(const TopoDS_Face& theF, const TopoDS_Edge& theE, const TopoDS_Edge& theCut)
+{
+  const TopoDS_Face               aFF = TopoDS::Face(theF.Oriented(TopAbs_FORWARD));
+  double                          aF1, aL1, aF2, aL2;
+  const occ::handle<Geom2d_Curve> aC1 = BRep_Tool::CurveOnSurface(theE, aFF, aF1, aL1);
+  const occ::handle<Geom2d_Curve> aC2 = BRep_Tool::CurveOnSurface(theCut, aFF, aF2, aL2);
+  if (aC1.IsNull() || aC2.IsNull())
+  {
+    return false;
+  }
+  BRepAdaptor_Surface   aS(aFF, false);
+  const double          aUPeriod = aS.IsUPeriodic() ? aS.UPeriod() : 0.;
+  const double          aVPeriod = aS.IsVPeriodic() ? aS.VPeriod() : 0.;
+  const double          aSign    = theCut.Orientation() == TopAbs_REVERSED ? -1. : 1.;
+  const int             aNbCut = 48, aNbE = 12;
+  std::vector<gp_Pnt2d> aP(aNbCut);
+  std::vector<gp_Vec2d> aT(aNbCut);
+  for (int i = 0; i < aNbCut; ++i)
+  {
+    aC2->D1(aF2 + (aL2 - aF2) * (i + 0.5) / aNbCut, aP[i], aT[i]);
+  }
+  for (int j = 0; j < aNbE; ++j)
+  {
+    const gp_Pnt2d aQ    = aC1->Value(aF1 + (aL1 - aF1) * (j + 0.5) / aNbE);
+    double         aBest = RealLast(), aSide = 0.;
+    for (int i = 0; i < aNbCut; ++i)
+    {
+      double aDU = aQ.X() - aP[i].X(), aDV = aQ.Y() - aP[i].Y();
+      if (aUPeriod > 0.)
+      {
+        aDU -= aUPeriod * std::floor(aDU / aUPeriod + 0.5);
+      }
+      if (aVPeriod > 0.)
+      {
+        aDV -= aVPeriod * std::floor(aDV / aVPeriod + 0.5);
+      }
+      const double aD2 = aDU * aDU + aDV * aDV;
+      if (aD2 < aBest)
+      {
+        aBest = aD2;
+        aSide = aSign * (-aT[i].Y() * aDU + aT[i].X() * aDV);
+      }
+    }
+    if (aBest < Precision::PConfusion() * Precision::PConfusion() || aSide >= 0.)
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+//! A face turned inside out by the offset is not stored, and yet each face
+//! beside it was given the image of the edge it shared with it. Where the
+//! face beside it has since met another face in a new edge, the true bound,
+//! that image lies beyond the new edge and bounds nothing: the floor and the
+//! wall of a cup thickened by more than its bend's radius meet in a circle,
+//! and the floor's own circle, wider, made a ring of the strip between the two
+//! where the floor is the disk within the new one. Such images are taken
+//! from the face, where they are known to bound nothing: the ones of a face
+//! that nothing has cut and no other face holds, each wholly on the side
+//! that one new whole closed edge of the face cuts away, and closing their
+//! loop among themselves (a whole circle, or the two halves a sewn rim comes
+//! in). An image that ends on other edges is left: a straight bend's.
+static void dropEdgesBeyondNewEdges(
+  const BRepOffset_MakeOffset*                                         theOwner,
+  const occ::handle<BRepAlgo_AsDes>&                                   theAsDes,
+  const NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>& theNewEdges)
+{
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
+    aNoted;
+  for (std::vector<EdgeAcrossTurnedFace>::iterator anIt = theEdgesAcrossTurnedFaces.begin();
+       anIt != theEdgesAcrossTurnedFaces.end();)
+  {
+    if (anIt->myOwner != theOwner)
+    {
+      ++anIt;
+      continue;
+    }
+    NCollection_List<TopoDS_Shape>* aL = aNoted.ChangeSeek(anIt->myFace);
+    if (aL == nullptr)
+    {
+      aL = &aNoted(aNoted.Add(anIt->myFace, NCollection_List<TopoDS_Shape>()));
+    }
+    aL->Append(anIt->myEdge);
+    anIt = theEdgesAcrossTurnedFaces.erase(anIt);
+  }
+  for (int aFI = 1; aFI <= aNoted.Extent(); ++aFI)
+  {
+    const TopoDS_Face& aF = TopoDS::Face(aNoted.FindKey(aFI));
+    if (!theAsDes->HasDescendant(aF))
+    {
+      continue;
+    }
+    // the face's new whole closed edges
+    NCollection_List<TopoDS_Shape> aCuts;
+    for (NCollection_List<TopoDS_Shape>::Iterator aDIt(theAsDes->Descendant(aF)); aDIt.More();
+         aDIt.Next())
+    {
+      if (theNewEdges.Contains(aDIt.Value())
+          && isWholeClosedEdge(TopoDS::Edge(aDIt.Value()), theAsDes))
+      {
+        aCuts.Append(aDIt.Value());
+      }
+    }
+    for (NCollection_List<TopoDS_Shape>::Iterator aCIt(aCuts); aCIt.More(); aCIt.Next())
+    {
+      const TopoDS_Edge& aCut = TopoDS::Edge(aCIt.Value());
+      // the noted images beyond this new edge, as the face has them
+      NCollection_List<TopoDS_Shape>                                  aBeyond;
+      NCollection_DataMap<TopoDS_Shape, int, TopTools_ShapeMapHasher> aNbEnds;
+      for (NCollection_List<TopoDS_Shape>::Iterator anEIt(aNoted(aFI)); anEIt.More(); anEIt.Next())
+      {
+        if (!theAsDes->HasAscendant(anEIt.Value())
+            || theAsDes->Ascendant(anEIt.Value()).Extent() != 1
+            || theAsDes->HasDescendant(anEIt.Value()))
+        {
+          continue;
+        }
+        TopoDS_Edge anE;
+        for (NCollection_List<TopoDS_Shape>::Iterator aDIt(theAsDes->Descendant(aF)); aDIt.More();
+             aDIt.Next())
+        {
+          if (aDIt.Value().IsSame(anEIt.Value()))
+          {
+            anE = TopoDS::Edge(aDIt.Value());
+            break;
+          }
+        }
+        if (anE.IsNull() || anE.IsSame(aCut) || !isCutAwayBy(aF, anE, aCut))
+        {
+          continue;
+        }
+        TopoDS_Vertex aV1, aV2;
+        TopExp::Vertices(anE, aV1, aV2);
+        if (aV1.IsNull() || aV2.IsNull())
+        {
+          continue;
+        }
+        aBeyond.Append(anE);
+        for (int k = 0; k < 2; ++k)
+        {
+          const TopoDS_Vertex& aV  = k == 0 ? aV1 : aV2;
+          int*                 aNb = aNbEnds.ChangeSeek(aV);
+          if (aNb == nullptr)
+          {
+            aNbEnds.Bind(aV, 1);
+          }
+          else
+          {
+            ++*aNb;
+          }
+        }
+      }
+      // they close their loop among themselves: every end met twice
+      bool isClosed = !aBeyond.IsEmpty();
+      for (NCollection_DataMap<TopoDS_Shape, int, TopTools_ShapeMapHasher>::Iterator aVIt(aNbEnds);
+           aVIt.More() && isClosed;
+           aVIt.Next())
+      {
+        isClosed = aVIt.Value() == 2;
+      }
+      if (!isClosed)
+      {
+        continue;
+      }
+      for (NCollection_List<TopoDS_Shape>::Iterator aBIt(aBeyond); aBIt.More(); aBIt.Next())
+      {
+        theAsDes->Remove(aBIt.Value());
+      }
+    }
+  }
+}
+
 //=================================================================================================
 
 void BRepOffset_MakeOffset::SetFaces()
@@ -1644,6 +1882,7 @@ void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRang
       return;
     }
   }
+  dropEdgesBeyondNewEdges(this, myAsDes, NewEdges);
 
   for (int ii = 1; ii <= NewEdges.Extent(); ++ii)
   {
@@ -9055,6 +9294,13 @@ void BRepOffset_MakeOffset::BuildOffsetByArc(const Message_ProgressRange& theRan
   NCollection_List<TopoDS_Shape>::Iterator               itLF;
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> Done;
   Message_ProgressScope                                  aPSOuter(theRange, nullptr, 10);
+  // Edges across turned faces a computation at this address left behind, ended
+  // before dropEdgesBeyondNewEdges().
+  for (std::vector<EdgeAcrossTurnedFace>::iterator anOldIt = theEdgesAcrossTurnedFaces.begin();
+       anOldIt != theEdgesAcrossTurnedFaces.end();)
+  {
+    anOldIt = anOldIt->myOwner == this ? theEdgesAcrossTurnedFaces.erase(anOldIt) : anOldIt + 1;
+  }
   //--------------------------------------------------------
   // Construction of faces parallel to initial faces
   //--------------------------------------------------------
@@ -9319,6 +9565,23 @@ void BRepOffset_MakeOffset::BuildOffsetByArc(const Message_ProgressRange& theRan
             continue;
           }
           myAsDes->Add(OF, OE.Oriented(OO));
+          if (L.First().Type() == ChFiDS_Tangential && myAnalyse.HasAncestor(E))
+          {
+            for (NCollection_List<TopoDS_Shape>::Iterator anAncIt(myAnalyse.Ancestors(E));
+                 anAncIt.More();
+                 anAncIt.Next())
+            {
+              const BRepOffset_Offset* anAcross =
+                anAncIt.Value().IsSame(SI) ? nullptr : MapSF.Seek(anAncIt.Value());
+              if (anAcross != nullptr
+                  && (anAcross->Status() == BRepOffset_Reversed
+                      || anAcross->Status() == BRepOffset_Degenerated))
+              {
+                theEdgesAcrossTurnedFaces.push_back({this, OF, OE});
+                break;
+              }
+            }
+          }
         }
       }
     }
