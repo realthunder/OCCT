@@ -1,0 +1,46 @@
+// Copyright (c) 2026 the Thundereal fork of OCCT
+//
+// This file is part of Open CASCADE Technology software library.
+//
+// This library is free software; you can redistribute it and/or modify it under
+// the terms of the GNU Lesser General Public License version 2.1 as published
+// by the Free Software Foundation, with special exception defined in the file
+// OCCT_LGPL_EXCEPTION.txt. Consult the file LICENSE_LGPL_21.txt included in OCCT
+// distribution for complete text of the license and disclaimer of any warranty.
+
+#ifndef _BRepOffset_BySplits_HeaderFile
+#define _BRepOffset_BySplits_HeaderFile
+
+//! Whether the offset being made on this thread has the pieces of its faces
+//! made by BuildSplitsOfExtendedFaces -- a shape of planes alone, every pair
+//! of faces intersected, the Intersection join -- and not by the loops.
+//! BRepOffset_MakeOffset says so while it has its faces intersected
+//! (BRepOffset_Inter3d::ConnexIntByInt), which takes its arguments as
+//! upstream's does. The splits want every pair of faces that meet intersected
+//! itself; what was added for the loops stands back there.
+inline bool& BRepOffset_IsBySplits()
+{
+  thread_local bool isBySplits = false;
+  return isBySplits;
+}
+
+//! Says it for a scope and puts back what was said before, also where the
+//! scope is left by an exception or a break: an offset built inside another
+//! says its own and the outer one's stands again after it.
+struct BRepOffset_BySplitsScope
+{
+  bool myWas;
+
+  explicit BRepOffset_BySplitsScope(const bool theIs)
+      : myWas(BRepOffset_IsBySplits())
+  {
+    BRepOffset_IsBySplits() = theIs;
+  }
+
+  ~BRepOffset_BySplitsScope() { BRepOffset_IsBySplits() = myWas; }
+
+  BRepOffset_BySplitsScope(const BRepOffset_BySplitsScope&)            = delete;
+  BRepOffset_BySplitsScope& operator=(const BRepOffset_BySplitsScope&) = delete;
+};
+
+#endif

@@ -62,6 +62,7 @@
 #include <BOPTools_BoxTree.hxx>
 //
 #include <BOPTools_AlgoTools.hxx>
+#include <BRepOffset_BySplits.pxx>
 
 #include <algorithm>
 #include <vector>
@@ -1171,7 +1172,13 @@ void BRepOffset_Inter3d::ConnexIntByInt(
             // At the end of a wall on a sphere the face has no other way to
             // the kept face's section: it takes it from the face it carries
             // on (below, as a face on that plane).
-            if (!aWallEnds.Contains(aS) && (carriesOn(aFV1, aFV2) || carriesOn(aFV2, aFV1)))
+            // This too is for the loops. Where BuildSplitsOfExtendedFaces
+            // makes the pieces every pair that meets is intersected: a U
+            // whose faces are split, six of them moved by 3 and by 2 (OCCT's
+            // shape_type_i_c_multi B9), was not made without the section
+            // left out here.
+            if (!BRepOffset_IsBySplits() && !aWallEnds.Contains(aS)
+                && (carriesOn(aFV1, aFV2) || carriesOn(aFV2, aFV1)))
             {
               continue;
             }
@@ -1296,7 +1303,7 @@ void BRepOffset_Inter3d::ConnexIntByInt(
         NF2 = TopoDS::Face(MES(OF2));
       }
       //
-      if (!bEdge && !IsDone(NF1, NF2))
+      if (!bEdge && !IsDone(NF1, NF2) && !BRepOffset_IsBySplits())
       {
         // Two faces meeting at a vertex alone, one of them on the plane of a
         // face the other is cut by already: their section is that edge, and
@@ -1305,6 +1312,10 @@ void BRepOffset_Inter3d::ConnexIntByInt(
         // removed piece's tangent edge runs a thickness into it, and the
         // side beside it meets the other piece of the top there, on the line
         // where the side beyond the joint meets that piece.
+        // That is for the loops. Where BuildSplitsOfExtendedFaces makes the
+        // pieces every pair is intersected itself: a box's top in nine
+        // coplanar faces, eight moved out by 1 and the middle one told to
+        // stay, lost its pocket by the edge taken here -- 600 for 596.
         NCollection_List<TopoDS_Shape> aLShared;
         TopoDS_Face                    aTaker;
         for (int k = 0; k < 2 && aLShared.IsEmpty(); ++k)

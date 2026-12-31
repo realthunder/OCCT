@@ -67,6 +67,7 @@
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepOffset_Inter2d.hxx>
+#include <BRepOffset_BySplits.pxx>
 #include <BRepOffset_InsideOut.pxx>
 #include <BRepOffset_Inter3d.hxx>
 #include <BRepOffset_MakeOffset.hxx>
@@ -8501,15 +8502,20 @@ void BRepOffset_MakeOffset::BuildOffsetByInter(const Message_ProgressRange& theR
   }
 
   BRepOffset_Inter3d Inter3(AsDes, Side, myTol);
-  // Intersection between parallel faces
-  Inter3.ConnexIntByInt(myFaceComp,
-                        MapSF,
-                        myAnalyse,
-                        MES,
-                        Build,
-                        Failed,
-                        aPSOuter.Next(aSteps(BuildOffsetByInter_ConnexIntByInt)),
-                        myIsPlanar);
+  // Intersection between parallel faces, told for the length of the call
+  // whether the pieces will be made by the splits or by the loops.
+  {
+    const BRepOffset_BySplitsScope aBySplits(myJoin == GeomAbs_Intersection && myInter
+                                             && myIsPlanar);
+    Inter3.ConnexIntByInt(myFaceComp,
+                          MapSF,
+                          myAnalyse,
+                          MES,
+                          Build,
+                          Failed,
+                          aPSOuter.Next(aSteps(BuildOffsetByInter_ConnexIntByInt)),
+                          myIsPlanar);
+  }
   if (!aPSOuter.More())
   {
     myError = BRepOffset_UserBreak;
@@ -8781,9 +8787,15 @@ void BRepOffset_MakeOffset::BuildOffsetByInter(const Message_ProgressRange& theR
       // otherwise, its edges recorded and nothing bound.
       if (IMOE.HasImage(OF) && !myFaces.Contains(FI))
       {
+        // The pieces the loops made, that is. Of a shape of planes alone the
+        // pieces are the ones BuildSplitsOfExtendedFaces has made and chosen,
+        // and a face there may stand off its own offset altogether and
+        // rightly: beside a notch that closes, or a neighbour moved further
+        // than it (a prism of an L, the wall of its notch moved 5 and the
+        // rest 1: 343 for 441; OCCT's tests offset shape_type_i_c V4).
+        const bool isByLoops = !(myJoin == GeomAbs_Intersection && myInter && myIsPlanar);
         const NCollection_List<TopoDS_Shape> LOFE =
-          pOffset ? PiecesOnTheFace(pOffset->Face(), IMOE.Image(OF))
-                  : IMOE.Image(OF);
+          pOffset && isByLoops ? PiecesOnTheFace(pOffset->Face(), IMOE.Image(OF)) : IMOE.Image(OF);
         myInitOffsetFace.Bind(FI, LOFE);
         SHOW_TOPO_SHAPE(FI, "FI1_", LOFE);
         if (LOFE.Extent() < IMOE.Image(OF).Extent())
