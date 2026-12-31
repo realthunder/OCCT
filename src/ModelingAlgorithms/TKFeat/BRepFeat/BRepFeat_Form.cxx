@@ -653,6 +653,19 @@ void BRepFeat_Form::GlobalPerform()
 
   //--- case without gluing
 
+  // "Just the feature" is the tool from its from to its until and nothing of
+  // the base. A face of the base itself bounds it as any other face does:
+  // the tool is cut at it, below, and not left to the choice among the parts
+  // of the tool outside the base, which was made for the feature fused and
+  // has no part for a pocket. (The tool came back whole, as long as the base
+  // and more.) Where the cut leaves nothing -- the face is not in the tool's
+  // way -- it is not done, BRepFeat_EmptyCutResult, as with any other face.
+  if (myJustFeat && theOpe == 2)
+  {
+    FromInShape  = false;
+    UntilInShape = false;
+  }
+
   if (theOpe == 2)
   {
 #ifdef OCCT_DEBUG
