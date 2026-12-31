@@ -35,7 +35,10 @@
 #include <Geom_Circle.hxx>
 #include <Geom_ConicalSurface.hxx>
 #include <Geom_CylindricalSurface.hxx>
+#include <Extrema_ExtCC.hxx>
+#include <GeomAdaptor_Curve.hxx>
 #include <Geom_ElementarySurface.hxx>
+#include <Geom_Line.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
 #include <Geom_SphericalSurface.hxx>
 #include <Geom_Surface.hxx>
@@ -76,6 +79,49 @@
 #include <GeomConvert_Units.hxx>
 
 // Processing of non-manifold topology (ssv; 10.11.2010)
+
+namespace
+{
+//! True where the meridian is a conic which meets the axis of revolution.
+bool isConicOverAxis(const occ::handle<Geom_SurfaceOfRevolution>& theSurface)
+{
+  const GeomAdaptor_Curve aMeridian(theSurface->BasisCurve());
+  const GeomAbs_CurveType aType = aMeridian.GetType();
+  if (aType != GeomAbs_Ellipse && aType != GeomAbs_Circle && aType != GeomAbs_Parabola
+      && aType != GeomAbs_Hyperbola)
+  {
+    return false;
+  }
+  const occ::handle<Geom_Line> aLine = new Geom_Line(theSurface->Axis());
+  const Extrema_ExtCC          anExtrema(aMeridian, GeomAdaptor_Curve(aLine));
+  if (!anExtrema.IsDone() || anExtrema.IsParallel())
+  {
+    return false;
+  }
+  for (int i = 1; i <= anExtrema.NbExt(); ++i)
+  {
+    if (anExtrema.SquareDistance(i) <= Precision::SquareConfusion())
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+//! True where the wires of the face hold nothing but seams and points.
+bool hasNoBoundary(const TopoDS_Face& theFace)
+{
+  for (TopExp_Explorer anExp(theFace, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+    if (!BRep_Tool::Degenerated(anEdge) && !BRep_Tool::IsClosed(anEdge, theFace))
+    {
+      return false;
+    }
+  }
+  return true;
+}
+} // namespace
 
 //=================================================================================================
 
@@ -253,13 +299,48 @@ void TopoDSToStep_MakeStepFace::Init(const TopoDS_Face&                         
           // and translate it
           if (aSurfaceIsOffset)
           {
-            anOffsetSu->SetBasisSurface(Rev);
-            GeomToStep_MakeSurface MkRev(anOffsetSu, theLocalFactors);
+            // a new surface: this one is the shape's own
+            GeomToStep_MakeSurface MkRev(new Geom_OffsetSurface(Rev, anOffsetSu->Offset()),
+                                         theLocalFactors);
             Spms = MkRev.Value();
           }
           else
           {
             GeomToStep_MakeSurface MkRev(Rev, theLocalFactors);
+            Spms = MkRev.Value();
+          }
+        }
+      }
+      else
+      {
+        // An offset of a whole ellipse, turned about its axis, covers itself twice and has two
+        // points at each pole, as the normal is turned over beyond it. And a face with no
+        // boundary of its own is written as the whole of its surface (a vertex loop), which
+        // for an arc turned about its chord is the whole circle turned, another body.
+        // Of either only the arc of the meridian the face lies on is written, as above.
+        occ::handle<Geom_SurfaceOfRevolution> aRevol = occ::down_cast<Geom_SurfaceOfRevolution>(
+          aSurfaceIsOffset ? anOffsetSu->BasisSurface() : Su);
+        if (!aRevol.IsNull() && (aSurfaceIsOffset || hasNoBoundary(ForwardFace))
+            && isConicOverAxis(aRevol))
+        {
+          double UF, VF, UL, VL;
+          ShapeAlgo::AlgoContainer()->GetFaceUVBounds(aFace, UF, UL, VF, VL);
+          occ::handle<Geom_BSplineCurve> anArc =
+            ShapeAlgo::AlgoContainer()->ConvertCurveToBSpline(aRevol->BasisCurve(),
+                                                              VF,
+                                                              VL,
+                                                              Precision::Confusion(),
+                                                              GeomAbs_C1,
+                                                              100,
+                                                              9);
+          if (!anArc.IsNull())
+          {
+            occ::handle<Geom_Surface> aRev = new Geom_SurfaceOfRevolution(anArc, aRevol->Axis());
+            if (aSurfaceIsOffset)
+            {
+              aRev = new Geom_OffsetSurface(aRev, anOffsetSu->Offset());
+            }
+            GeomToStep_MakeSurface MkRev(aRev, theLocalFactors);
             Spms = MkRev.Value();
           }
         }
