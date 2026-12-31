@@ -457,6 +457,310 @@ static NCollection_List<TopoDS_Shape> PiecesOnTheFace(const TopoDS_Face&        
 }
 
 //=======================================================================
+// A face of the shape that is moved, with its offset, the side it is moved
+// to (against its normal as the shape holds it, or along it) and its box
+// grown by that offset: for DropPiecesNearerThanTheOffset().
+//=======================================================================
+namespace
+{
+struct MovedFace
+{
+  TopoDS_Face Face;
+  double      Offset   = 0.;
+  bool        IsInward = false;
+  Bnd_Box     Box;
+};
+} // namespace
+
+//=======================================================================
+// Whether a piece hangs: has an edge no other piece runs along (theEdgeUse:
+// how many times the pieces run along each of their edges).
+//=======================================================================
+static bool HangsLoose(
+  const TopoDS_Shape&                                                    thePiece,
+  const NCollection_DataMap<TopoDS_Shape, int, TopTools_ShapeMapHasher>& theEdgeUse)
+{
+  for (TopExp_Explorer anExp(thePiece, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    const int* aNb = theEdgeUse.Seek(anExp.Current());
+    if (aNb && *aNb == 1 && !BRep_Tool::Degenerated(TopoDS::Edge(anExp.Current())))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+//=======================================================================
+// Of the pieces of a moved face (theFI), the ones that are part of the
+// offset: no point of the offset of a shape is nearer to a moved face than
+// that face is moved, and a piece that is, lies where the other face's
+// offset has taken the room -- beyond the line the two offsets meet in.
+// A point is too near where its foot on another moved face's surface lies
+// in that face, nearer than the face is moved, on the side the face is
+// moved to: the room its offset takes. (A sheet is moved to one side only,
+// and the back of another layer of it, close by, takes no room: a wall
+// whose offset is in two right pieces, a second wall standing behind one
+// of them with its back to it, lost that piece otherwise, and the shell
+// left was valid. The distance to a face's boundary is not asked: no case
+// needed it.) A piece goes when it hangs
+// (HangsLoose) and is too near at every point asked: one inside it and,
+// that one too near, points over it, five at the least (a piece too small
+// or too thin for the points to fall in is not judged by one of them). The
+// face's own offset is not asked, nor a face that is not moved. When all
+// pieces of a face would go, all stay.
+//=======================================================================
+static NCollection_List<TopoDS_Shape> PiecesClearOfTheOthers(
+  const TopoDS_Shape&                                                    theFI,
+  const NCollection_List<TopoDS_Shape>&                                  thePieces,
+  const NCollection_List<MovedFace>&                                     theMoved,
+  const double                                                           theTol,
+  const NCollection_DataMap<TopoDS_Shape, int, TopTools_ShapeMapHasher>& theEdgeUse)
+{
+  occ::handle<IntTools_Context> aCtx        = new IntTools_Context();
+  auto                          anIsTooNear = [&](const gp_Pnt& theP) {
+    for (NCollection_List<MovedFace>::Iterator it(theMoved); it.More(); it.Next())
+    {
+      const MovedFace& aM = it.Value();
+      if (aM.Face.IsSame(theFI) || aM.Box.IsOut(theP))
+      {
+        continue;
+      }
+      GeomAPI_ProjectPointOnSurf& aProj = aCtx->ProjPS(aM.Face);
+      aProj.Perform(theP);
+      if (aProj.IsDone() && aProj.NbPoints() > 0 && aM.Offset - aProj.LowerDistance() > theTol)
+      {
+        double aU = 0., aV = 0.;
+        aProj.LowerDistanceParameters(aU, aV);
+        if (aCtx->IsPointInFace(aM.Face, gp_Pnt2d(aU, aV)))
+        {
+          gp_Pnt aFoot;
+          gp_Vec aDU, aDV;
+          aCtx->SurfaceAdaptor(aM.Face).D1(aU, aV, aFoot, aDU, aDV);
+          gp_Vec aN = aDU.Crossed(aDV);
+          if ((aM.Face.Orientation() == TopAbs_REVERSED) != aM.IsInward)
+          {
+            aN.Reverse();
+          }
+          if (aProj.LowerDistance() <= theTol || gp_Vec(aFoot, theP).Dot(aN) > 0.)
+          {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+  NCollection_List<TopoDS_Shape> aClear;
+  for (NCollection_List<TopoDS_Shape>::Iterator it(thePieces); it.More(); it.Next())
+  {
+    const TopoDS_Face& aPF = TopoDS::Face(it.Value());
+    if (!HangsLoose(aPF, theEdgeUse))
+    {
+      aClear.Append(it.Value());
+      continue;
+    }
+    bool isTooNear = false;
+    try
+    {
+      gp_Pnt   aP;
+      gp_Pnt2d aP2d;
+      if (BOPTools_AlgoTools3D::PointInFace(aPF, aP, aP2d, aCtx) != 0)
+      {
+        return thePieces;
+      }
+      isTooNear = anIsTooNear(aP);
+      if (isTooNear)
+      {
+        double aU1, aU2, aV1, aV2;
+        BRepTools::UVBounds(aPF, aU1, aU2, aV1, aV2);
+        const occ::handle<Geom_Surface> aS       = BRep_Tool::Surface(aPF);
+        constexpr int                   aNbS     = 4;
+        constexpr int                   aNbLeast = 5;
+        int                             aNbAsked = 1;
+        for (int i = 0; i < aNbS && isTooNear && !aS.IsNull(); ++i)
+        {
+          for (int j = 0; j < aNbS && isTooNear; ++j)
+          {
+            const gp_Pnt2d aUV(aU1 + (i + 0.5) * (aU2 - aU1) / aNbS,
+                               aV1 + (j + 0.5) * (aV2 - aV1) / aNbS);
+            if (!aCtx->IsPointInFace(aPF, aUV))
+            {
+              continue;
+            }
+            ++aNbAsked;
+            isTooNear = anIsTooNear(aS->Value(aUV.X(), aUV.Y()));
+          }
+        }
+        isTooNear = isTooNear && aNbAsked >= aNbLeast;
+      }
+    }
+    catch (const Standard_Failure&)
+    {
+      return thePieces;
+    }
+    if (!isTooNear)
+    {
+      aClear.Append(it.Value());
+    }
+    else
+    {
+      SHOW_TOPO_SHAPE(it.Value(), "PieceNearerThanTheOffset");
+    }
+  }
+  return aClear.IsEmpty() ? thePieces : aClear;
+}
+
+//=======================================================================
+// Takes from the faces the loops built in several pieces (theFaces, their
+// pieces in theImage) the pieces that hang and lie nearer to another moved
+// face than that face is moved, and says whether one was taken.
+// The loops make a face of every cell their edges close and keep both
+// pieces of an edge they cut (BRepAlgo_Loop), so the piece beyond the line
+// two offsets meet in stood beside the right one: a sheet bent by a round
+// of 2 and moved by 3 toward the round's inside, floor and wall crossing,
+// each kept the strip beyond the other -- four faces in two shells, 120 for
+// 100, called valid. On a solid such pieces mostly close into a lump of
+// their own, which is taken away whole for being inside out; those do not
+// hang and are left to that (a plate of two squares and a neck, shrunk
+// until it splits: the pieces of its two ends between the neck's walls).
+// Where they hang they stayed there too: a plate with its edges rounded,
+// hollowed by more than the rounds, 1975.65 for 1981.66 and called valid.
+//=======================================================================
+static bool DropPiecesNearerThanTheOffset(
+  const NCollection_List<TopoDS_Shape>&                                     theFaces,
+  const TopoDS_Shape&                                                       theFaceComp,
+  const NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>&      theRemoved,
+  const BRepAlgo_Image&                                                     theInitOffsetFace,
+  const NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher>& theFaceOffset,
+  const double                                                              theOffset,
+  const double                                                              theTol,
+  BRepAlgo_Image&                                                           theImage)
+{
+  bool isCut = false;
+  for (NCollection_List<TopoDS_Shape>::Iterator it(theFaces); it.More() && !isCut; it.Next())
+  {
+    isCut = theImage.HasImage(it.Value()) && theImage.Image(it.Value()).Extent() > 1;
+  }
+  if (!isCut)
+  {
+    return false;
+  }
+  // How many times the pieces run along each of their edges.
+  NCollection_DataMap<TopoDS_Shape, int, TopTools_ShapeMapHasher> anEdgeUse;
+  for (NCollection_List<TopoDS_Shape>::Iterator it(theFaces); it.More(); it.Next())
+  {
+    NCollection_List<TopoDS_Shape> aPieces;
+    if (theImage.HasImage(it.Value()))
+    {
+      aPieces = theImage.Image(it.Value());
+    }
+    else
+    {
+      aPieces.Append(it.Value());
+    }
+    for (NCollection_List<TopoDS_Shape>::Iterator itP(aPieces); itP.More(); itP.Next())
+    {
+      for (TopExp_Explorer anExp(itP.Value(), TopAbs_EDGE); anExp.More(); anExp.Next())
+      {
+        if (int* aNb = anEdgeUse.ChangeSeek(anExp.Current()))
+        {
+          ++*aNb;
+        }
+        else
+        {
+          anEdgeUse.Bind(anExp.Current(), 1);
+        }
+      }
+    }
+  }
+  // The faces that are moved, and the face each offset face is of: listed
+  // when the first hanging piece of a face in several is found.
+  NCollection_List<MovedFace>                                              aMoved;
+  NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher> anOrigin;
+  bool                                                                     isListed   = false;
+  auto                                                                     aListMoved = [&]() {
+    isListed = true;
+    for (TopExp_Explorer anExp(theFaceComp, TopAbs_FACE); anExp.More(); anExp.Next())
+    {
+      const TopoDS_Shape& aFI = anExp.Current();
+      if (theRemoved.Contains(aFI) || !theInitOffsetFace.HasImage(aFI))
+      {
+        continue;
+      }
+      for (NCollection_List<TopoDS_Shape>::Iterator it(theInitOffsetFace.Image(aFI)); it.More();
+           it.Next())
+      {
+        if (!anOrigin.IsBound(it.Value()))
+        {
+          anOrigin.Bind(it.Value(), aFI);
+        }
+      }
+      MovedFace aM;
+      aM.Face = TopoDS::Face(aFI);
+      const double* anOff = theFaceOffset.Seek(aFI);
+      aM.Offset = std::abs(anOff ? *anOff : theOffset);
+      aM.IsInward = (anOff ? *anOff : theOffset) < 0.;
+      if (aM.Offset <= theTol)
+      {
+        continue;
+      }
+      BRepBndLib::Add(aM.Face, aM.Box);
+      aM.Box.Enlarge(aM.Offset);
+      aMoved.Append(aM);
+    }
+  };
+  bool isTaken = false;
+  for (NCollection_List<TopoDS_Shape>::Iterator it(theFaces); it.More(); it.Next())
+  {
+    if (!theImage.HasImage(it.Value()) || theImage.Image(it.Value()).Extent() < 2)
+    {
+      continue;
+    }
+    const NCollection_List<TopoDS_Shape> aPieces   = theImage.Image(it.Value());
+    bool                                 isHanging = false;
+    for (NCollection_List<TopoDS_Shape>::Iterator itP(aPieces); itP.More() && !isHanging;
+         itP.Next())
+    {
+      isHanging = HangsLoose(itP.Value(), anEdgeUse);
+    }
+    if (!isHanging)
+    {
+      continue;
+    }
+    if (!isListed)
+    {
+      aListMoved();
+    }
+    const TopoDS_Shape* aFI = anOrigin.Seek(it.Value());
+    if (!aFI)
+    {
+      continue;
+    }
+    const NCollection_List<TopoDS_Shape> aClear =
+      PiecesClearOfTheOthers(*aFI, aPieces, aMoved, std::max(10. * theTol, 1.e-6), anEdgeUse);
+    if (aClear.Extent() == aPieces.Extent())
+    {
+      continue;
+    }
+    NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aKept;
+    for (NCollection_List<TopoDS_Shape>::Iterator itP(aClear); itP.More(); itP.Next())
+    {
+      aKept.Add(itP.Value());
+    }
+    for (NCollection_List<TopoDS_Shape>::Iterator itP(aPieces); itP.More(); itP.Next())
+    {
+      if (!aKept.Contains(itP.Value()))
+      {
+        theImage.Remove(itP.Value());
+        isTaken = true;
+      }
+    }
+  }
+  return isTaken;
+}
+
+//=======================================================================
 // static methods
 //=======================================================================
 static void GetEnlargedFaces(
@@ -1051,6 +1355,16 @@ static thread_local int theThickSolidDepth = 0;
 // refused for being inside out.
 static thread_local int  theInsideOutAttempt   = 0;
 static thread_local bool theWasTurnedInsideOut = false;
+
+// Whether the computation under way has taken a piece from a moved face for
+// lying nearer to another moved face than that one is moved: set by
+// MakeLoops(), read by the net MakeOffsetShape() ends with, which clears it
+// when the computation begins and puts back what stood before when it ends,
+// by an exception too -- an offset made within another one has its own. (A
+// member of the class would say it plainer, and would change the layout of
+// an exported class. MakeLoops() runs on the thread MakeOffsetShape() is
+// called on.)
+static thread_local bool theTookNearPieces = false;
 
 namespace
 {
@@ -1705,6 +2019,57 @@ void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRang
     }
     return;
   }
+
+  // An answer a piece was taken from for lying nearer to another moved face
+  // than that one is moved (MakeLoops) is sound, or is none: the rule moves
+  // an answer to the right one only. (Declared before the net below, it
+  // ends after it: an answer that is inside out is that net's to refuse,
+  // with the second attempt that follows, and this one looks at what it
+  // let pass.) An L block with its inside corner
+  // rounded, grown past the round, was refused; with two pieces gone it
+  // closed, of the right volume, the two tubes about the round's ends each
+  // with a wire that is not closed on it -- and is refused as before. A
+  // bent sheet thickened past its bend, whose end walls are built edge by
+  // edge and overlap, was an invalid shell with the pieces and is refused
+  // without them.
+  struct NearPiecesNet
+  {
+    BRepOffset_MakeOffset& myMO;
+    const bool             myPrevious;
+
+    explicit NearPiecesNet(BRepOffset_MakeOffset& theMO)
+        : myMO(theMO),
+          myPrevious(theTookNearPieces)
+    {
+      theTookNearPieces = false;
+    }
+
+    ~NearPiecesNet()
+    {
+      const bool isTaken = theTookNearPieces;
+      theTookNearPieces  = myPrevious;
+      if (!isTaken || !myMO.myDone)
+      {
+        return;
+      }
+      bool isValid = false;
+      try
+      {
+        isValid = BRepCheck_Analyzer(myMO.myOffsetShape).IsValid();
+      }
+      catch (...)
+      {
+        // (a destructor: nothing leaves it; an answer that cannot be looked
+        // at is none)
+      }
+      if (!isValid)
+      {
+        myMO.myDone  = false;
+        myMO.myError = BRepOffset_UnknownError;
+        myMO.myOffsetShape.Nullify();
+      }
+    }
+  } aNearPiecesNet{*this};
   // No offset of a solid is given inside out (BRepOffset_InsideOut.pxx), at every
   // fix level; within a thick solid the offset is a part of the answer, and
   // the answer is looked at there.
@@ -13105,6 +13470,23 @@ void BRepOffset_MakeOffset::MakeLoops(
   else
   {
     myMakeLoops.Build(LF, myAsDes, myImageOffset, myImageVV, aPS.Next(LF.Extent()));
+    // Of the pieces a moved face was built in, the ones that hang and lie
+    // nearer to another moved face than that one is moved are no part of
+    // the offset (fix level 5; the Arc join, which drops a face the offset
+    // turns inside out -- with the Intersection join that face stays, and
+    // the answer without the pieces is wrong another way).
+    if (myJoin == GeomAbs_Arc && BRepOffset_FixLevel() >= 5
+        && DropPiecesNearerThanTheOffset(LF,
+                                         myFaceComp,
+                                         myFaces,
+                                         myInitOffsetFace,
+                                         myFaceOffset,
+                                         myOffset,
+                                         myTol,
+                                         myImageOffset))
+    {
+      theTookNearPieces = true;
+    }
   }
   if (!aPS.More())
   {
