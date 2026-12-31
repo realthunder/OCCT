@@ -103,6 +103,7 @@
 #include <IGESToBRep_TopoSurface.hxx>
 #include <MoniTool_Macros.hxx>
 #include <Message_Msg.hxx>
+#include <NCollection_Sequence.hxx>
 #include <Precision.hxx>
 #include <ShapeAlgo.hxx>
 #include <ShapeAlgo_AlgoContainer.hxx>
@@ -127,6 +128,55 @@
 // #16
 // S4054
 // S3767
+namespace
+{
+//! True for a surface which closes on itself and has an end in either direction.
+bool isClosedAndFinite(const occ::handle<Geom_Surface>& theSurface)
+{
+  double aU1, aU2, aV1, aV2;
+  theSurface->Bounds(aU1, aU2, aV1, aV2);
+  return !Precision::IsInfinite(aU1) && !Precision::IsInfinite(aU2) && !Precision::IsInfinite(aV1)
+         && !Precision::IsInfinite(aV2) && (theSurface->IsUClosed() || theSurface->IsVClosed());
+}
+
+//! True where every edge of the face runs along another one of its edges, there and back: an
+//! outline without any curves on the surface which bounds nothing.
+bool isRetraced(const TopoDS_Face& theFace)
+{
+  NCollection_Sequence<gp_Pnt> aPoints; // the ends and the middle of each edge
+  for (TopExp_Explorer anExp(theFace, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    double                        aFirst, aLast;
+    const occ::handle<Geom_Curve> aCurve =
+      BRep_Tool::Curve(TopoDS::Edge(anExp.Current()), aFirst, aLast);
+    if (aCurve.IsNull())
+    {
+      continue;
+    }
+    const bool isForward = anExp.Current().Orientation() == TopAbs_FORWARD;
+    aPoints.Append(aCurve->Value(isForward ? aFirst : aLast));
+    aPoints.Append(aCurve->Value(0.5 * (aFirst + aLast)));
+    aPoints.Append(aCurve->Value(isForward ? aLast : aFirst));
+  }
+  const double aTol = Precision::Confusion();
+  for (int i = 1; i <= aPoints.Length(); i += 3)
+  {
+    bool isFound = false;
+    for (int j = 1; j <= aPoints.Length() && !isFound; j += 3)
+    {
+      isFound = i != j && aPoints(i).IsEqual(aPoints(j + 2), aTol)
+                && aPoints(i + 1).IsEqual(aPoints(j + 1), aTol)
+                && aPoints(i + 2).IsEqual(aPoints(j), aTol);
+    }
+    if (!isFound)
+    {
+      return false;
+    }
+  }
+  return !aPoints.IsEmpty();
+}
+} // namespace
+
 //=================================================================================================
 
 IGESToBRep_TopoSurface::IGESToBRep_TopoSurface()
@@ -1311,6 +1361,12 @@ TopoDS_Shape IGESToBRep_TopoSurface::TransferTrimmedSurface(
       face = faceres;
       BRep_Builder B;
       B.NaturalRestriction(face, false);
+    }
+    else if (st->OuterContour()->CurveUV().IsNull() && isClosedAndFinite(aSurf)
+             && isRetraced(face))
+    {
+      // the whole of the surface, a ball or a ring: its seam bounds nothing
+      face = faceres;
     }
   }
   for (int i = 1; i <= st->NbInnerContours(); i++)
