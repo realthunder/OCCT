@@ -36,7 +36,10 @@
 #include <Geom_BezierSurface.hxx>
 #include <Geom_BoundedSurface.hxx>
 #include <Geom_ConicalSurface.hxx>
+#include <Extrema_ExtCC.hxx>
+#include <Extrema_POnCurv.hxx>
 #include <Geom_Curve.hxx>
+#include <Geom_Line.hxx>
 #include <Geom_OffsetSurface.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
 #include <Geom_SphericalSurface.hxx>
@@ -89,6 +92,55 @@ inline void RestrictBounds(double& theUf, double& theUl, double& theVf, double& 
 {
   RestrictBounds(theUf, theUl);
   RestrictBounds(theVf, theVl);
+}
+
+//! Finds where the meridian of a surface of revolution meets the axis strictly inside the range
+//! of V. Only a conic is looked at: it has at most two such points, and it comes with a range of
+//! its own (a whole ellipse) whatever part of it a face takes.
+int polesInsideRange(const occ::handle<Geom_Surface>& theSurface,
+                     const double                     theVFirst,
+                     const double                     theVLast,
+                     double (&thePoles)[2])
+{
+  occ::handle<Geom_Surface> aSurf = theSurface;
+  while (occ::handle<Geom_RectangularTrimmedSurface> aTrimmed =
+           occ::down_cast<Geom_RectangularTrimmedSurface>(aSurf))
+  {
+    aSurf = aTrimmed->BasisSurface();
+  }
+  occ::handle<Geom_SurfaceOfRevolution> aRevol = occ::down_cast<Geom_SurfaceOfRevolution>(aSurf);
+  if (aRevol.IsNull())
+  {
+    return 0;
+  }
+  const GeomAdaptor_Curve aMeridian(aRevol->BasisCurve());
+  const GeomAbs_CurveType aType = aMeridian.GetType();
+  if (aType != GeomAbs_Ellipse && aType != GeomAbs_Circle && aType != GeomAbs_Parabola
+      && aType != GeomAbs_Hyperbola)
+  {
+    return 0;
+  }
+  const occ::handle<Geom_Line> aLine = new Geom_Line(aRevol->Axis());
+  const GeomAdaptor_Curve      anAxis(aLine);
+  const Extrema_ExtCC          anExtrema(aMeridian, anAxis);
+  if (!anExtrema.IsDone() || anExtrema.IsParallel())
+  {
+    return 0;
+  }
+  int aNb = 0;
+  for (int i = 1; i <= anExtrema.NbExt() && aNb < 2; ++i)
+  {
+    Extrema_POnCurv aPole, aFoot;
+    anExtrema.Points(i, aPole, aFoot);
+    const double aV = aPole.Parameter();
+    if (anExtrema.SquareDistance(i) <= Precision::SquareConfusion()
+        && aV > theVFirst + Precision::PConfusion() && aV < theVLast - Precision::PConfusion()
+        && (aNb == 0 || std::abs(aV - thePoles[0]) > Precision::PConfusion()))
+    {
+      thePoles[aNb++] = aV;
+    }
+  }
+  return aNb;
 }
 } // namespace
 
@@ -287,6 +339,23 @@ void ShapeAnalysis_Surface::ComputeSingularities()
                           std::max(myP3d[2].Distance(Corner1), myP3d[2].Distance(Corner3)));
     myPreci[3] = std::max(Corner2.Distance(Corner4),
                           std::max(myP3d[3].Distance(Corner2), myP3d[3].Distance(Corner4)));
+
+    // The iso-lines U = const of a surface of revolution are its meridian and never
+    // degenerate; their places are taken by the poles inside the range of V.
+    double    aPoles[2];
+    const int aNbPoles = polesInsideRange(mySurf, sv1, sv2, aPoles);
+    for (int i = 0; i < aNbPoles; ++i)
+    {
+      const double aV = aPoles[i];
+      myP3d[i]        = myAdSur->Value(su1, aV);
+      myPreci[i]      = std::max(myP3d[i].Distance(myAdSur->Value(0.5 * (su1 + su2), aV)),
+                            myP3d[i].Distance(myAdSur->Value(su2, aV)));
+      myFirstP2d[i].SetCoord(su1, aV);
+      myLastP2d[i].SetCoord(su2, aV);
+      myFirstPar[i] = su1;
+      myLastPar[i]  = su2;
+      myUIsoDeg[i]  = false;
+    }
 
     myNbDeg = 4;
   }
