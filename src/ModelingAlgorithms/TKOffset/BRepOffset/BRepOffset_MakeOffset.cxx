@@ -1512,6 +1512,26 @@ void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRang
 
     ~TurnedEdgesScope() { forgetEdgesAcrossTurnedFaces(myOwner); }
   } aTurnedEdgesScope{this};
+
+  // An answer that is done has a shape. Where nothing was made -- the last
+  // lines below end done on a null shape as upstream's do, and a caller that
+  // asks IsDone() alone then holds nothing -- it is not done, with an error.
+  struct NoShapeNet
+  {
+    BRepOffset_MakeOffset& myMO;
+
+    ~NoShapeNet()
+    {
+      if (myMO.myDone && myMO.myOffsetShape.IsNull())
+      {
+        myMO.myDone = false;
+        if (myMO.myError == BRepOffset_NoError)
+        {
+          myMO.myError = BRepOffset_UnknownError;
+        }
+      }
+    }
+  } aNoShapeNet{*this};
   const bool isNetOn = theThickSolidDepth == 0 && !myThickening;
   // An offset that came back inside out is made once more with the loops'
   // wires taken by the way their edges run (BRepAlgo_LoopByOrientation), as a
