@@ -142,6 +142,29 @@ int polesInsideRange(const occ::handle<Geom_Surface>& theSurface,
   }
   return aNb;
 }
+
+//! The largest distance from a side U = const of the surface to its middle, over V (theIsU), or
+//! from a side V = const, over U.
+double widestMiddle(const GeomAdaptor_Surface& theSurface, const bool theIsU)
+{
+  double aU1 = theSurface.FirstUParameter(), aU2 = theSurface.LastUParameter();
+  double aV1 = theSurface.FirstVParameter(), aV2 = theSurface.LastVParameter();
+  RestrictBounds(aU1, aU2, aV1, aV2);
+  const double aU       = 0.5 * (aU1 + aU2);
+  const double aV       = 0.5 * (aV1 + aV2);
+  const int    aNbRows  = 20;
+  double       aWidest2 = 0.;
+  for (int i = 0; i <= aNbRows; ++i)
+  {
+    const double aS    = double(i) / aNbRows;
+    const double aURow = aU1 + (aU2 - aU1) * aS;
+    const double aVRow = aV1 + (aV2 - aV1) * aS;
+    const gp_Pnt aSide = theIsU ? theSurface.Value(aU1, aVRow) : theSurface.Value(aURow, aV1);
+    const gp_Pnt aMid  = theIsU ? theSurface.Value(aU, aVRow) : theSurface.Value(aURow, aV);
+    aWidest2           = std::max(aWidest2, aSide.SquareDistance(aMid));
+  }
+  return std::sqrt(aWidest2);
+}
 } // namespace
 
 // S4135
@@ -923,7 +946,10 @@ bool ShapeAnalysis_Surface::IsUClosed(const double preci)
     myUCloseVal = myGap;
   }
 
-  if (anUmidVal > 0. && myUCloseVal > sqrt(anUmidVal))
+  // The middle is that of the row with the largest gap. Where this is a pole, both are rounding
+  // and tell nothing: a gap within the precision is then held against the widest row.
+  if (anUmidVal > 0. && myUCloseVal > sqrt(anUmidVal)
+      && (myUCloseVal > prec || myUCloseVal > widestMiddle(*Adaptor3d(), true)))
   {
     myUCloseVal = RealLast();
     return false;
@@ -1118,7 +1144,10 @@ bool ShapeAnalysis_Surface::IsVClosed(const double preci)
     myVCloseVal = myGap;
   }
 
-  if (aVmidVal > 0. && myVCloseVal > sqrt(aVmidVal))
+  // The middle is that of the row with the largest gap. Where this is a pole, both are rounding
+  // and tell nothing: a gap within the precision is then held against the widest row.
+  if (aVmidVal > 0. && myVCloseVal > sqrt(aVmidVal)
+      && (myVCloseVal > prec || myVCloseVal > widestMiddle(*Adaptor3d(), false)))
   {
     myVCloseVal = RealLast();
     return false;
