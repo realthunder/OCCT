@@ -57,6 +57,27 @@
 #include <TopTools_ShapeMapHasher.hxx>
 #include <Transfer_FinderProcess.hxx>
 
+namespace
+{
+//! True where the wire of the face holds nothing but seams and points.
+bool hasNoBoundary(const TopoDS_Wire& theWire, const TopoDS_Face& theFace)
+{
+  if (theWire.IsNull())
+  {
+    return false;
+  }
+  for (TopExp_Explorer anExp(theWire, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+    if (!BRep_Tool::Degenerated(anEdge) && !BRepTools::IsReallyClosed(anEdge, theFace))
+    {
+      return false;
+    }
+  }
+  return true;
+}
+} // namespace
+
 //=============================================================================
 // BRepToIGES_BRShell
 //=============================================================================
@@ -385,6 +406,12 @@ occ::handle<IGESData_IGESEntity> BRepToIGES_BRShell ::TransferFace(const TopoDS_
       && !IOuter.IsNull())
   {
     isWholeSurface = false;
+  }
+  // a ball or a ring: the outer wire is the seam and the poles, and bounds nothing; the surface
+  // was limited to the face above
+  else if (hasNoBoundary(Outer, aFace))
+  {
+    isWholeSurface = true;
   }
   // returns the TrimmedSurface
   // --------------------------
