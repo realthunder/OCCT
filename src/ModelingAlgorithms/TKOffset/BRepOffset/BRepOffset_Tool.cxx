@@ -5262,12 +5262,17 @@ static bool EnLargeFaceShifted(const TopoDS_Face& F,
     // offset 0.5 in and the cylinder to r 1.5, crosses them 19.5 degrees past
     // its ends, and a tenth of the quarter it leaves free reaches 9: the
     // crossing found was the one on the far side, and the thickness was
-    // refused (#521). Such a face is taken round half of what it leaves free
-    // each way, a whole turn. A face of half a turn or less -- a groove of
-    // two quarters, or one, a hair over half a turn by its bounds -- taken so
-    // far round reaches into its neighbour's turn.
+    // refused (#521). Such a face is taken round 0.45 of what it leaves free
+    // each way, as the turned sphere is, and not half: with half it is a
+    // whole turn, a closed face, and three quarters of a slice of a torus
+    // whose tube is as wide as its ring (10 and 10, the slice from the
+    // equator up to 45 degrees), offset 1 outward, was refused (8951.52 by
+    // upstream; OCCT's tests offset shape_type_i F9, faces_type_i K8). A face
+    // of half a turn or less -- a groove of two quarters, or one, a hair over
+    // half a turn by its bounds -- taken so far round reaches into its
+    // neighbour's turn.
     const bool isMostOfTurn = isWideRound && Delta < Period / 2. - Precision::Confusion();
-    double     alpha        = isTurned ? 0.45 : isMostOfTurn ? 0.5 : 0.1;
+    double     alpha        = isTurned || isMostOfTurn ? 0.45 : 0.1;
     UU1           = UF1 - alpha * Delta;
     UU2           = UF2 + alpha * Delta;
     if ((UU2 - UU1) > Period)
