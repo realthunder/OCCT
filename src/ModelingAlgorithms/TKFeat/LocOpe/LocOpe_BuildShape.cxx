@@ -37,6 +37,8 @@
 #include <NCollection_IndexedDataMap.hxx>
 #include <NCollection_IndexedMap.hxx>
 
+#include <deque>
+
 static void Add(const int,
                 NCollection_Map<int>&,
                 NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>&,
@@ -321,6 +323,28 @@ void LocOpe_BuildShape::Perform(const NCollection_List<TopoDS_Shape>& L)
 
 //=================================================================================================
 
+// A step of Add's walk: the faces of an edge, and the edges of the face it is going through.
+namespace
+{
+struct LocOpe_AddStep
+{
+  NCollection_List<TopoDS_Shape>::Iterator Faces;
+  TopExp_Explorer                          Edges;
+  bool                                     IsInFace = false;
+};
+
+// A step of Propagate's walk: a face as it was added to the shell, and its edges.
+struct LocOpe_PropagateStep
+{
+  TopoDS_Shape    Face;
+  TopExp_Explorer Edges;
+};
+} // namespace
+
+// The faces joined to the edge ind through shared edges, into mapF, and their edges into mapI.
+// The walk went down by a call for every edge, as deep as the shape has edges, and broke the
+// stack on a shape of some ten thousand faces. It is the same walk in the same order, so mapF
+// is filled as it was; the steps not yet finished are kept in a list.
 static void Add(const int                                                      ind,
                 NCollection_Map<int>&                                          mapI,
                 NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>& mapF,
@@ -334,57 +358,102 @@ static void Add(const int                                                      i
     throw Standard_ConstructionError();
   }
 
-  NCollection_List<TopoDS_Shape>::Iterator itl(mapEF(ind));
-  for (; itl.More(); itl.Next())
+  std::deque<LocOpe_AddStep> aSteps;
+  aSteps.emplace_back();
+  aSteps.back().Faces.Initialize(mapEF(ind));
+  while (!aSteps.empty())
   {
-    if (!mapF.Contains(itl.Value()))
+    LocOpe_AddStep& aStep = aSteps.back();
+    if (!aStep.IsInFace)
     {
-      mapF.Add(itl.Value());
-      TopExp_Explorer exp;
-      for (exp.Init(itl.Value(), TopAbs_EDGE);
-           //      for (TopExp_Explorer exp(itl.Value(),TopAbs_EDGE);
-           exp.More();
-           exp.Next())
+      // the edge's next face not yet taken
+      for (; aStep.Faces.More(); aStep.Faces.Next())
       {
-        const TopoDS_Shape& edg    = exp.Current();
-        int                 indedg = mapEF.FindIndex(edg);
-        if (indedg == 0)
+        if (!mapF.Contains(aStep.Faces.Value()))
         {
-          throw Standard_ConstructionError();
-        }
-        if (!mapI.Contains(indedg))
-        {
-          Add(indedg, mapI, mapF, mapEF);
+          break;
         }
       }
+      if (!aStep.Faces.More())
+      {
+        aSteps.pop_back();
+        continue;
+      }
+      mapF.Add(aStep.Faces.Value());
+      aStep.Edges.Init(aStep.Faces.Value(), TopAbs_EDGE);
+      aStep.IsInFace = true;
     }
+    // the face's next edge not yet taken; the explorer is left behind it
+    int aNext = 0;
+    for (; aStep.Edges.More() && aNext == 0; aStep.Edges.Next())
+    {
+      const int indedg = mapEF.FindIndex(aStep.Edges.Current());
+      if (indedg == 0)
+      {
+        throw Standard_ConstructionError();
+      }
+      if (!mapI.Contains(indedg))
+      {
+        aNext = indedg;
+      }
+    }
+    if (aNext == 0)
+    {
+      aStep.IsInFace = false;
+      aStep.Faces.Next();
+      continue;
+    }
+    mapI.Add(aNext);
+    aSteps.emplace_back();
+    aSteps.back().Faces.Initialize(mapEF(aNext));
   }
 }
 
 //=================================================================================================
 
+// The beginning of Propagate's walk at a face: the face is taken out of mapIf; false where the
+// walk does not go on from it.
+static bool PropagateFrom(const TopoDS_Shape&                                                  F,
+                          const NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>& mapF,
+                          NCollection_Map<int>& mapIf)
+{
+  int indf = mapF.FindIndex(F);
+  if (!mapIf.Contains(indf))
+  {
+    return false;
+  }
+  mapIf.Remove(indf);
+  return mapIf.Extent() != 0;
+}
+
+// The faces of mapIf joined to F, added to the shell Sh each turned as its neighbour asks. As
+// Add: it went down by a call for every face; the same walk in the same order, the steps kept
+// in a list.
 static void Propagate(const TopoDS_Shape&                                                  F,
                       TopoDS_Shape&                                                        Sh,
                       const NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>& mapF,
                       NCollection_Map<int>&                                                mapIf)
 {
   BRep_Builder B;
-  int          indf = mapF.FindIndex(F);
-  if (!mapIf.Contains(indf))
-  {
-    return;
-  }
-  mapIf.Remove(indf);
-  if (mapIf.Extent() == 0)
+  if (!PropagateFrom(F, mapF, mapIf))
   {
     return;
   }
 
-  TopExp_Explorer exp;
-  for (exp.Init(F, TopAbs_EDGE); exp.More(); exp.Next())
+  std::deque<LocOpe_PropagateStep> aSteps;
+  aSteps.emplace_back();
+  aSteps.back().Face = F;
+  aSteps.back().Edges.Init(aSteps.back().Face, TopAbs_EDGE);
+  while (!aSteps.empty())
   {
-    //  for (TopExp_Explorer exp(F,TopAbs_EDGE); exp.More(); exp.Next()) {
-    const TopoDS_Shape& edg = exp.Current();
+    LocOpe_PropagateStep& aStep = aSteps.back();
+    if (!aStep.Edges.More())
+    {
+      aSteps.pop_back();
+      continue;
+    }
+    const TopoDS_Shape edg = aStep.Edges.Current();
+    aStep.Edges.Next();
 
     TopAbs_Orientation ored1 = edg.Orientation(), ored2 = TopAbs_FORWARD;
 
@@ -392,13 +461,11 @@ static void Propagate(const TopoDS_Shape&                                       
     {
       continue;
     }
-    //    for (NCollection_Map<int>::Iterator itm(mapIf);
     NCollection_Map<int>::Iterator itm(mapIf);
     for (; itm.More(); itm.Next())
     {
       const TopoDS_Shape& newF = mapF(itm.Key());
-      //      for (TopExp_Explorer exp2(newF,TopAbs_EDGE);exp2.More(); exp2.Next()) {
-      TopExp_Explorer exp2(newF, TopAbs_EDGE);
+      TopExp_Explorer     exp2(newF, TopAbs_EDGE);
       for (; exp2.More(); exp2.Next())
       {
         if (exp2.Current().IsSame(edg))
@@ -427,9 +494,11 @@ static void Propagate(const TopoDS_Shape&                                       
         B.Add(Sh, FtoAdd);
         added = true;
       }
-      if (added)
+      if (added && PropagateFrom(FtoAdd, mapF, mapIf))
       {
-        Propagate(FtoAdd, Sh, mapF, mapIf);
+        aSteps.emplace_back();
+        aSteps.back().Face = FtoAdd;
+        aSteps.back().Edges.Init(aSteps.back().Face, TopAbs_EDGE);
       }
     }
   }
