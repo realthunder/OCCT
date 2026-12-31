@@ -1808,6 +1808,9 @@ bool BRepOffset_Inter2d::ExtentEdge(const TopoDS_Edge& E, TopoDS_Edge& NE, const
 
   int                       NbPCurves    = 0;
   double                    FirstParOnPC = RealFirst(), LastParOnPC = RealLast();
+  // whether a pcurve was prolonged as a circle runs on a sphere
+  // (ExtendPCurveOnSphere), which bounds the edge below
+  bool                      isOnSpherePC = false;
   occ::handle<Geom2d_Curve> MinPC;
   occ::handle<Geom_Surface> MinSurf;
   TopLoc_Location           MinLoc;
@@ -1831,6 +1834,7 @@ bool BRepOffset_Inter2d::ExtentEdge(const TopoDS_Edge& E, TopoDS_Edge& NE, const
         occ::handle<Geom2d_Curve> NewPCurve;
         if (ExtendPCurveOnSphere(NE, CurveRep, anEf, anEl, NewPCurve))
         {
+          isOnSpherePC = true;
           CurveRep->PCurve(NewPCurve);
           FirstPar = NewPCurve->FirstParameter();
           LastPar  = NewPCurve->LastParameter();
@@ -2022,15 +2026,25 @@ bool BRepOffset_Inter2d::ExtentEdge(const TopoDS_Edge& E, TopoDS_Edge& NE, const
         delta *= 0.95;
         f -= delta;
         l += delta;
-        // A bounded pcurve holds the edge to its own range: past it there
-        // is no pcurve (ExtendPCurveOnSphere).
-        if (!Precision::IsInfinite(FirstParOnPC) && f < FirstParOnPC)
+        // A pcurve prolonged on a sphere holds the edge to its own range:
+        // past it there is no pcurve (ExtendPCurveOnSphere). No other
+        // does: the range of a line or a circle in (u, v) is what the
+        // surface's bounds leave of it, and an edge held to that is not
+        // stretched past the surface's first parameter -- a quarter of a
+        // torus begins there, the offset of its face then never reached
+        // the end plane's, moved out by the offset, and the offset of the
+        // whole piece by 1 with the Intersection join, 3779.35, was a
+        // scrap of 26.13, not valid.
+        if (isOnSpherePC)
         {
-          f = FirstParOnPC;
-        }
-        if (!Precision::IsInfinite(LastParOnPC) && l > LastParOnPC)
-        {
-          l = LastParOnPC;
+          if (!Precision::IsInfinite(FirstParOnPC) && f < FirstParOnPC)
+          {
+            f = FirstParOnPC;
+          }
+          if (!Precision::IsInfinite(LastParOnPC) && l > LastParOnPC)
+          {
+            l = LastParOnPC;
+          }
         }
       }
       else if (C3d->IsClosed())
