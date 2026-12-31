@@ -41,6 +41,7 @@
 #include <Geom_Line.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
 #include <Geom_SphericalSurface.hxx>
+#include <gp_Lin.hxx>
 #include <Geom_Surface.hxx>
 #include <Geom_SurfaceOfRevolution.hxx>
 #include <Geom_ToroidalSurface.hxx>
@@ -91,6 +92,17 @@ bool isConicOverAxis(const occ::handle<Geom_SurfaceOfRevolution>& theSurface)
       && aType != GeomAbs_Hyperbola)
   {
     return false;
+  }
+  // the ends of an arc by themselves: whether a crossing at the very end is still inside the arc
+  // is up to the rounding
+  const gp_Lin anAxis(theSurface->Axis());
+  for (const double aParam : {aMeridian.FirstParameter(), aMeridian.LastParameter()})
+  {
+    if (!Precision::IsInfinite(aParam)
+        && anAxis.SquareDistance(aMeridian.Value(aParam)) <= Precision::SquareConfusion())
+    {
+      return true;
+    }
   }
   const occ::handle<Geom_Line> aLine = new Geom_Line(theSurface->Axis());
   const Extrema_ExtCC          anExtrema(aMeridian, GeomAdaptor_Curve(aLine));
