@@ -19,6 +19,14 @@
 #include <algorithm>
 #include <cmath>
 
+// A test that is true once in a long while (a parameter outside the knots):
+// told so, the compiler keeps the ordinary case on the straight way.
+#if defined(__GNUC__) || defined(__clang__)
+  #define BSplCLib_CacheParams_Rarely(theTest) (__builtin_expect(!!(theTest), 0))
+#else
+  #define BSplCLib_CacheParams_Rarely(theTest) (theTest)
+#endif
+
 //! Simple structure containing parameters describing parameterization
 //! of a B-spline curve or a surface in one direction (U or V),
 //! and data of the current span for its caching
@@ -69,13 +77,13 @@ struct BSplCLib_CacheParams
     if (IsPeriodic)
     {
       const double aPeriod = LastParameter - FirstParameter;
-      if (theParameter < FirstParameter)
+      if (BSplCLib_CacheParams_Rarely(theParameter < FirstParameter))
       {
         const double aScale = std::trunc((FirstParameter - theParameter) / aPeriod);
         return (std::min)((std::max)(theParameter + aPeriod * (aScale + 1.0), FirstParameter),
                           LastParameter);
       }
-      if (theParameter > LastParameter)
+      if (BSplCLib_CacheParams_Rarely(theParameter > LastParameter))
       {
         const double aScale = std::trunc((theParameter - LastParameter) / aPeriod);
         return (std::max)((std::min)(theParameter - aPeriod * (aScale + 1.0), LastParameter),
@@ -128,5 +136,7 @@ struct BSplCLib_CacheParams
   BSplCLib_CacheParams(const BSplCLib_CacheParams&)            = delete;
   BSplCLib_CacheParams& operator=(const BSplCLib_CacheParams&) = delete;
 };
+
+#undef BSplCLib_CacheParams_Rarely
 
 #endif
