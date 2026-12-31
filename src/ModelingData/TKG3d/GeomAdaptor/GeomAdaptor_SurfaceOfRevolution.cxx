@@ -20,7 +20,46 @@
 #include <ElCLib.hxx>
 #include <Standard_NoSuchObject.hxx>
 
+#include <cmath>
+
 IMPLEMENT_STANDARD_RTTIEXT(GeomAdaptor_SurfaceOfRevolution, GeomAdaptor_Surface)
+
+namespace
+{
+//! A point of the curve off the axis: its last one, or else one nearer to the first.
+gp_Pnt pointBesideAxis(const Adaptor3d_Curve& theCurve,
+                       const gp_Ax1&          theAxis,
+                       const double           theFirst,
+                       const double           theLast)
+{
+  int    Ratio = 1;
+  double Dist;
+  gp_Pnt PP;
+  do
+  {
+    PP   = theCurve.Value(theFirst + (theLast - theFirst) / Ratio);
+    Dist = gp_Lin(theAxis).Distance(PP);
+    Ratio++;
+  } while (Dist < Precision::Confusion() && Ratio < 100);
+
+  if (Ratio >= 100)
+  {
+    throw Standard_ConstructionError(
+      "Adaptor3d_SurfaceOfRevolution : Axe and meridian are confused");
+  }
+  return PP;
+}
+
+//! False where the direction from the point of the axis to the other one cannot be told from
+//! the axis, or is not a number: gp_Dir would throw, or hold what is none.
+bool hasDirectionBeside(const gp_Pnt& theOnAxis, const gp_Dir& theAxis, const gp_Pnt& thePoint)
+{
+  const gp_XYZ aVec  = thePoint.XYZ() - theOnAxis.XYZ();
+  const double aSize = aVec.Modulus();
+  return std::isfinite(aSize) && aSize > gp::Resolution()
+         && theAxis.XYZ().Crossed(aVec / aSize).Modulus() > gp::Resolution();
+}
+} // namespace
 
 //=================================================================================================
 
@@ -164,20 +203,21 @@ void GeomAdaptor_SurfaceOfRevolution::Load(const gp_Ax1& V)
   {
     double First = myBasisCurve->FirstParameter();
     double Last  = myBasisCurve->LastParameter();
-    int    Ratio = 1;
-    double Dist;
-    gp_Pnt PP;
-    do
+    gp_Pnt PP    = pointBesideAxis(*myBasisCurve, myAxis, First, Last);
+    if ((Precision::IsInfinite(First) || Precision::IsInfinite(Last))
+        && !hasDirectionBeside(O, Oz, PP))
     {
-      PP   = myBasisCurve->Value(First + (Last - First) / Ratio);
-      Dist = gp_Lin(myAxis).Distance(PP);
-      Ratio++;
-    } while (Dist < Precision::Confusion() && Ratio < 100);
-
-    if (Ratio >= 100)
-    {
-      throw Standard_ConstructionError(
-        "Adaptor3d_SurfaceOfRevolution : Axe and meridian are confused");
+      // A parabola turned about its own axis: so far out its distance from the axis is nothing
+      // beside the one along it. A hyperbola is not a number there. A point near by will do.
+      if (Precision::IsInfinite(First))
+      {
+        First = Precision::IsInfinite(Last) ? -1. : Last - 1.;
+      }
+      if (Precision::IsInfinite(Last))
+      {
+        Last = First + 2.;
+      }
+      PP = pointBesideAxis(*myBasisCurve, myAxis, First, Last);
     }
     Ox = ((Oz ^ gp_Vec(PP.XYZ() - O.XYZ())) ^ Oz);
   }
