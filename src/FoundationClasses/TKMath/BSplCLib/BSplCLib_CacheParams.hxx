@@ -57,6 +57,13 @@ struct BSplCLib_CacheParams
 
   //! Normalizes the parameter for periodic B-splines
   //! \param theParameter the value to be normalized into the knots array
+  //!
+  //! The answer lies within [FirstParameter, LastParameter]. A parameter a step of rounding
+  //! below the first, brought back by a period, can come out a step ABOVE the last: the sum is
+  //! rounded. The span finder wraps such a value round to the first span, while the value kept
+  //! here is the far end's, and the cache then asked the first span's polynomial a whole period
+  //! outside its piece -- a point far off the curve. Brought back from below, the parameter is
+  //! the end of the last span at most; from above, the start of the first at least.
   double PeriodicNormalization(double theParameter) const noexcept
   {
     if (IsPeriodic)
@@ -65,12 +72,14 @@ struct BSplCLib_CacheParams
       if (theParameter < FirstParameter)
       {
         const double aScale = std::trunc((FirstParameter - theParameter) / aPeriod);
-        return theParameter + aPeriod * (aScale + 1.0);
+        return (std::min)((std::max)(theParameter + aPeriod * (aScale + 1.0), FirstParameter),
+                          LastParameter);
       }
       if (theParameter > LastParameter)
       {
         const double aScale = std::trunc((theParameter - LastParameter) / aPeriod);
-        return theParameter - aPeriod * (aScale + 1.0);
+        return (std::max)((std::min)(theParameter - aPeriod * (aScale + 1.0), LastParameter),
+                          FirstParameter);
       }
     }
     return theParameter;

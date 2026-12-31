@@ -253,6 +253,16 @@ void BSplCLib::LocateParameter(const NCollection_Array1<double>& Knots,
   if (IsPeriodic && (NewU < UFirst || NewU > ULast))
   {
     NewU = ElCLib::InPeriod(NewU, UFirst, ULast);
+    // A period added to a parameter a step of rounding below the first can come out a step
+    // above the last. The span found for it below is the last one, rightly; but asked again
+    // with the parameter handed back, this function would wrap it round to the first span, and
+    // who keeps the span of the one answer and the parameter of the other evaluates a span far
+    // outside its piece (the grid evaluators did, through the cache they build). The parameter
+    // handed back is the last at most.
+    if (NewU > ULast)
+    {
+      NewU = ULast;
+    }
   }
 
   BSplCLib::Hunt(Knots, NewU, KnotIndex);
