@@ -63,6 +63,7 @@
 #include <atomic>
 #include <exception>
 #include <sstream>
+#include <algorithm>
 #include <vector>
 #include <BRep_Builder.hxx>
 #include <BRepAdaptor_Curve.hxx>
@@ -105,6 +106,8 @@
 #include <TopoDS_Iterator.hxx>
 #include <TopoDS_Wire.hxx>
 #include <NCollection_IndexedMap.hxx>
+#include <NCollection_IndexedDataMap.hxx>
+#include <BOPAlgo_ArgumentAnalyzer.hxx>
 #include <BOPTools_AlgoTools.hxx>
 #include <IntTools_Context.hxx>
 #include <IntTools_Curve.hxx>
@@ -155,6 +158,11 @@ std::atomic<double> THE_CORNER_SETBACK_FALLBACK(2.);
 // set while Compute() runs inside the setback fallback, or the plain
 // computation the fallback starts from: those do not fall back again
 thread_local bool THE_IN_SETBACK_COMPUTE = false;
+// The computation joins two wires of a face that touch in a point
+// (ChFi3d_JoinTouchingWires); and: a computation left such a touch in a result
+// BRepCheck finds invalid.
+thread_local bool THE_JOIN_TOUCHING_WIRES = false;
+thread_local bool THE_TOUCHING_WIRES_SEEN = false;
 // SetFlatEndAtVertex(): the calling thread's
 thread_local bool THE_FLAT_END_AT_VERTEX = false;
 // ChFi3d_SetFixLevel(): the calling thread's, and the latest there is
@@ -1104,6 +1112,301 @@ static occ::handle<BRepTools_History> ChFi3d_SplitPinchedFaces(TopoDS_Shape&    
   occ::handle<BRepTools_History> aHistory = aMerge->History();
   aHistory->Merge(aSplit->History());
   return aHistory;
+}
+
+//=================================================================================================
+// Two wires of one face that touch in one point with no vertex there: a
+// chamfer whose line just reaches the rim of a hole beside its edge. The
+// result is the right solid, and BRepCheck calls the face's wires
+// intersecting, so that it was refused. Both edges are cut at the point and
+// take one vertex there, as a repair of the shape does (ShapeFix): nothing
+// is moved, and no edge or vertex there before gets another tolerance.
+//
+// Only in a result BRepCheck finds invalid, and only in the last
+// computation of all, after every fallback has left it invalid or made
+// nothing (ChFi3d_Builder::Compute): a sound result stays as it is, and so
+// does an answer a fallback makes, so that no shape a document has is
+// changed. And only where an edge the computation made and an edge of another wire of its
+// face, neither looser than the computation's own tolerance (theTol3d), come
+// within the sum of their tolerances in one point; where the point
+// is an end of one of the two, that vertex is the common one if it covers the
+// distance, and the other edge alone is cut. The vertex made has the larger
+// of the two edges' tolerances, of half the distance and of
+// Precision::Confusion(). The change is taken only where the result is then
+// valid and passes through itself nowhere, with the faces and the volume it
+// had; otherwise the result stays as it was, and is refused as before.
+// From fix level 4; below it the refusal is noted (ChFi3d_FixPassedOver),
+// so that a computation refused there goes on to this level as to every
+// later correction.
+
+namespace
+{
+//! A cut of an edge: the parameter, and the vertex it takes there.
+struct TouchCut
+{
+  double        Param;
+  TopoDS_Vertex Vertex;
+};
+
+typedef NCollection_IndexedDataMap<TopoDS_Shape, std::vector<TouchCut>, TopTools_ShapeMapHasher>
+  TouchCuts;
+
+//! The builder's MarkSplit, which is protected: a shape the computation had
+//! not split entered as split, so that IsSplit and Splits tell of it.
+struct BuilderSplits : public TopOpeBRepBuild_Builder
+{
+  static void Mark(TopOpeBRepBuild_Builder& theBuilder,
+                   const TopoDS_Shape&      theShape,
+                   const TopAbs_State       theState)
+  {
+    (theBuilder.*(&BuilderSplits::MarkSplit))(theShape, theState, true);
+  }
+};
+} // namespace
+
+//! The edges of theResult to cut where two wires of a face touch
+//! (ChFi3d_JoinTouchingWires), each with its cuts. False where there are
+//! none, or where two wires meet otherwise than in one point.
+static bool ChFi3d_FindTouchingWires(const TopoDS_Shape& theResult,
+                                     const TopoDS_Shape& theInput,
+                                     const double        theTol3d,
+                                     TouchCuts&          theCuts)
+{
+  // the end of theE that lies at theP within its tolerance, if one does
+  const auto anEndAt = [](const TopoDS_Edge& theE, const gp_Pnt& theP) {
+    for (TopoDS_Iterator itV(theE); itV.More(); itV.Next())
+    {
+      const TopoDS_Vertex& aV = TopoDS::Vertex(itV.Value());
+      if (BRep_Tool::Pnt(aV).Distance(theP) <= BRep_Tool::Tolerance(aV))
+      {
+        return aV;
+      }
+    }
+    return TopoDS_Vertex();
+  };
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> anInputE;
+  for (TopExp_Explorer exF(theResult, TopAbs_FACE); exF.More(); exF.Next())
+  {
+    NCollection_List<TopoDS_Shape> aWires;
+    for (TopoDS_Iterator itW(exF.Current()); itW.More(); itW.Next())
+    {
+      if (itW.Value().ShapeType() == TopAbs_WIRE)
+      {
+        aWires.Append(itW.Value());
+      }
+    }
+    if (aWires.Extent() < 2)
+    {
+      continue;
+    }
+    if (anInputE.IsEmpty())
+    {
+      TopExp::MapShapes(theInput, TopAbs_EDGE, anInputE);
+    }
+    for (NCollection_List<TopoDS_Shape>::Iterator itW1(aWires); itW1.More(); itW1.Next())
+    {
+      for (TopoDS_Iterator itE1(itW1.Value()); itE1.More(); itE1.Next())
+      {
+        const TopoDS_Edge& anE1 = TopoDS::Edge(itE1.Value());
+        if (anInputE.Contains(anE1) || !BRep_Tool::IsGeometric(anE1)
+            || BRep_Tool::Tolerance(anE1) > theTol3d)
+        {
+          continue;
+        }
+        Bnd_Box aBox1;
+        BRepBndLib::Add(anE1, aBox1, false);
+        for (NCollection_List<TopoDS_Shape>::Iterator itW2(aWires); itW2.More(); itW2.Next())
+        {
+          if (itW2.Value().IsSame(itW1.Value()))
+          {
+            continue;
+          }
+          for (TopoDS_Iterator itE2(itW2.Value()); itE2.More(); itE2.Next())
+          {
+            const TopoDS_Edge& anE2 = TopoDS::Edge(itE2.Value());
+            if (anE2.IsSame(anE1) || !BRep_Tool::IsGeometric(anE2)
+                || BRep_Tool::Tolerance(anE2) > theTol3d
+                // made by the computation too: the pair is met once
+                || (!anInputE.Contains(anE2) && anE2.TShape().get() < anE1.TShape().get()))
+            {
+              continue;
+            }
+            const double aTol = BRep_Tool::Tolerance(anE1) + BRep_Tool::Tolerance(anE2);
+            Bnd_Box      aBox2;
+            BRepBndLib::Add(anE2, aBox2, false);
+            if (aBox1.Distance(aBox2) > aTol)
+            {
+              continue;
+            }
+            // joined there already
+            bool isJoined = false;
+            for (TopoDS_Iterator itV1(anE1); itV1.More() && !isJoined; itV1.Next())
+            {
+              for (TopoDS_Iterator itV2(anE2); itV2.More() && !isJoined; itV2.Next())
+              {
+                isJoined = itV1.Value().IsSame(itV2.Value());
+              }
+            }
+            if (isJoined)
+            {
+              continue;
+            }
+            BRepExtrema_DistShapeShape aDist(anE1, anE2);
+            if (!aDist.IsDone() || aDist.Value() > aTol)
+            {
+              continue;
+            }
+            // in one point: along a stretch, or twice, is another matter.
+            // (Two curves that touch give the one point several times, a
+            // rounding apart)
+            const gp_Pnt aP1 = aDist.PointOnShape1(1), aP2 = aDist.PointOnShape2(1);
+            for (int iSol = 2; iSol <= aDist.NbSolution(); iSol++)
+            {
+              if (aDist.PointOnShape1(iSol).Distance(aP1) > aTol
+                  || aDist.PointOnShape2(iSol).Distance(aP2) > aTol)
+              {
+                return false;
+              }
+            }
+            TopoDS_Vertex aV1 = anEndAt(anE1, aP1), aV2 = anEndAt(anE2, aP2);
+            double        aT1 = 0., aT2 = 0.;
+            if (aV1.IsNull())
+            {
+              if (aDist.SupportTypeShape1(1) != BRepExtrema_IsOnEdge)
+              {
+                return false;
+              }
+              aDist.ParOnEdgeS1(1, aT1);
+            }
+            if (aV2.IsNull())
+            {
+              if (aDist.SupportTypeShape2(1) != BRepExtrema_IsOnEdge)
+              {
+                return false;
+              }
+              aDist.ParOnEdgeS2(1, aT2);
+            }
+            TopoDS_Vertex aV;
+            if (!aV1.IsNull() && !aV2.IsNull())
+            {
+              // two ends that are not one vertex: not this
+              return false;
+            }
+            else if (!aV1.IsNull() || !aV2.IsNull())
+            {
+              aV = aV1.IsNull() ? aV2 : aV1;
+              if (BRep_Tool::Pnt(aV).Distance(aV1.IsNull() ? aP1 : aP2) > BRep_Tool::Tolerance(aV))
+              {
+                return false;
+              }
+            }
+            else
+            {
+              BRep_Builder().MakeVertex(
+                aV,
+                gp_Pnt(0.5 * (aP1.XYZ() + aP2.XYZ())),
+                std::max(std::max(BRep_Tool::Tolerance(anE1), BRep_Tool::Tolerance(anE2)),
+                         std::max(0.5 * aP1.Distance(aP2), Precision::Confusion())));
+            }
+            if (aV1.IsNull())
+            {
+              const TopoDS_Shape aKey = anE1.Oriented(TopAbs_FORWARD);
+              if (!theCuts.Contains(aKey))
+              {
+                theCuts.Add(aKey, std::vector<TouchCut>());
+              }
+              theCuts.ChangeFromKey(aKey).push_back({aT1, aV});
+            }
+            if (aV2.IsNull())
+            {
+              const TopoDS_Shape aKey = anE2.Oriented(TopAbs_FORWARD);
+              if (!theCuts.Contains(aKey))
+              {
+                theCuts.Add(aKey, std::vector<TouchCut>());
+              }
+              theCuts.ChangeFromKey(aKey).push_back({aT2, aV});
+            }
+          }
+        }
+      }
+    }
+  }
+  return !theCuts.IsEmpty();
+}
+
+//! The edges of theCuts cut and joined in theResult
+//! (ChFi3d_FindTouchingWires), where the result is sound then. Returns the
+//! history of the change, null where nothing was changed.
+static occ::handle<BRepTools_History> ChFi3d_JoinTouchingWires(TopoDS_Shape&    theResult,
+                                                               const TouchCuts& theCuts)
+{
+  // each edge in its pieces, which take its place
+  BRep_Builder                   aB;
+  occ::handle<BRepTools_ReShape> aReShape = new BRepTools_ReShape;
+  for (int i = 1; i <= theCuts.Extent(); i++)
+  {
+    const TopoDS_Edge&    anE     = TopoDS::Edge(theCuts.FindKey(i));
+    std::vector<TouchCut> aSorted = theCuts(i);
+    std::sort(aSorted.begin(), aSorted.end(), [](const TouchCut& theA, const TouchCut& theB) {
+      return theA.Param < theB.Param;
+    });
+    double aFirst = 0., aLast = 0.;
+    BRep_Tool::Range(anE, aFirst, aLast);
+    TopoDS_Vertex aVFirst, aVLast;
+    TopExp::Vertices(anE, aVFirst, aVLast);
+    // (a compound: as ChFi3d_Remap reads the pieces of a shape)
+    TopoDS_Compound aPieces;
+    aB.MakeCompound(aPieces);
+    TopoDS_Vertex aFrom = aVFirst;
+    double        aT    = aFirst;
+    for (size_t k = 0; k <= aSorted.size(); k++)
+    {
+      const TopoDS_Vertex& aTo    = k < aSorted.size() ? aSorted[k].Vertex : aVLast;
+      const double         aTNext = k < aSorted.size() ? aSorted[k].Param : aLast;
+      // a piece of no length: the cut is not inside the edge
+      if (aFrom.IsNull() || aTo.IsNull() || aTNext - aT <= Precision::PConfusion())
+      {
+        return occ::handle<BRepTools_History>();
+      }
+      TopoDS_Edge aPiece;
+      BOPTools_AlgoTools::MakeSplitEdge(anE, aFrom, aT, aTo, aTNext, aPiece);
+      aB.Add(aPieces, aPiece.Oriented(TopAbs_FORWARD));
+      aFrom = aTo;
+      aT    = aTNext;
+    }
+    aReShape->Replace(anE, aPieces);
+  }
+  const TopoDS_Shape aJoined = aReShape->Apply(theResult);
+
+  // taken only where it is sound then, with the faces and the volume it had
+  const auto aNbFaces = [](const TopoDS_Shape& theS) {
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aFaces;
+    TopExp::MapShapes(theS, TopAbs_FACE, aFaces);
+    return aFaces.Extent();
+  };
+  if (aJoined.IsNull() || aNbFaces(aJoined) != aNbFaces(theResult)
+      || !BRepCheck_Analyzer(aJoined).IsValid())
+  {
+    return occ::handle<BRepTools_History>();
+  }
+  GProp_GProps aBefore, anAfter;
+  BRepGProp::VolumeProperties(theResult, aBefore);
+  BRepGProp::VolumeProperties(aJoined, anAfter);
+  if (std::abs(anAfter.Mass() - aBefore.Mass()) > 1.e-9 * std::abs(aBefore.Mass()))
+  {
+    return occ::handle<BRepTools_History>();
+  }
+  BOPAlgo_ArgumentAnalyzer aChecker;
+  aChecker.SetShape1(aJoined);
+  aChecker.ArgumentTypeMode() = false;
+  aChecker.SelfInterMode()    = true;
+  aChecker.Perform();
+  if (aChecker.HasFaulty())
+  {
+    return occ::handle<BRepTools_History>();
+  }
+  theResult = aJoined;
+  return aReShape->History();
 }
 
 //=================================================================================================
@@ -3552,6 +3855,13 @@ void ChFi3d_Builder::Compute()
     // (ComputeLongExtension). A failure the fallbacks do not mend is the
     // computation's own
     SetbackComputeGuard aGuard;
+
+    struct TouchSeenGuard
+    {
+      TouchSeenGuard() { THE_TOUCHING_WIRES_SEEN = false; }
+
+      ~TouchSeenGuard() { THE_TOUCHING_WIRES_SEEN = false; }
+    } aTouchSeen;
     struct InputTolerancesGuard
     {
       InputTolerancesGuard(const TopoDS_Shape& theShape)
@@ -4050,6 +4360,64 @@ void ChFi3d_Builder::Compute()
           isKept = done && IsValidResult(myShapeResult, aMaxTol)
                    && AreFilletsMade(myListStripe, myEFMap, myShapeResult)
                    && !HasFoldNear(myShapeResult, myShape, {}, 0.);
+        }
+        catch (Standard_Failure const&)
+        {
+          isKept = false;
+        }
+        if (isKept)
+        {
+          aKnownValid = 1;
+        }
+        else
+        {
+          myShapeResult = aBefore;
+          done          = wasDone;
+        }
+      }
+    }
+    // Nothing valid still, and a computation above left two wires of a face
+    // touching in a point with no vertex there (ChFi3d_FindTouchingWires: a
+    // chamfer whose line just reaches the rim of a hole): once more, with
+    // the two edges cut there and joined. Last of all, so that an answer a
+    // fallback above makes stays that answer, and only a result about to be
+    // refused pays for it. Chamfers only: a fillet refused here is computed
+    // once more with its radius a hair smaller (ChFi3d_FilBuilder), which
+    // answers the same touch, and that answer stays. From fix level 4; below
+    // it passed over, so that the refusal there goes on to this level.
+    if (THE_TOUCHING_WIRES_SEEN && isAllChamfers)
+    {
+      if (done && aKnownValid < 0)
+      {
+        // RefuseInvalid's own look, taken here
+        aKnownValid = BRepCheck_Analyzer(myShapeResult).IsValid() ? 1 : 0;
+      }
+      if ((!done || aKnownValid == 0) && ChFi3d_FixLevel() < 4)
+      {
+        ChFi3d_FixPassedOver() = true;
+      }
+      else if (!done || aKnownValid == 0)
+      {
+        const bool         wasDone = done;
+        const TopoDS_Shape aBefore = myShapeResult;
+        bool               isKept  = false;
+
+        struct JoinGuard
+        {
+          JoinGuard() { THE_JOIN_TOUCHING_WIRES = true; }
+
+          ~JoinGuard() { THE_JOIN_TOUCHING_WIRES = false; }
+        };
+
+        try
+        {
+          OCC_CATCH_SIGNALS
+          JoinGuard aJoin;
+          Reset();
+          myCoup = new TopOpeBRepBuild_HBuilder(myCoup->BuildTool());
+          Compute();
+          isKept = done && BRepCheck_Analyzer(myShapeResult).IsValid()
+                   && AreFilletsMade(myListStripe, myEFMap, myShapeResult);
         }
         catch (Standard_Failure const&)
         {
@@ -4641,6 +5009,40 @@ void ChFi3d_Builder::Compute()
             }
           }
         }
+        // two wires of a face that touch in a point, in a result BRepCheck
+        // finds invalid: seen, and joined in the last computation of all
+        // (Compute, THE_JOIN_TOUCHING_WIRES). The look for the touch first,
+        // the check where there is one: a sound result pays for no check
+        TouchCuts                      aTouchCuts;
+        occ::handle<BRepTools_History> aJoin;
+        try
+        {
+          if (ChFi3d_FindTouchingWires(myShapeResult, myShape, tolapp3d, aTouchCuts)
+              && !BRepCheck_Analyzer(myShapeResult).IsValid())
+          {
+            THE_TOUCHING_WIRES_SEEN = true;
+            if (THE_JOIN_TOUCHING_WIRES)
+            {
+              aJoin = ChFi3d_JoinTouchingWires(myShapeResult, aTouchCuts);
+            }
+          }
+        }
+        catch (Standard_Failure const&)
+        {
+          // (nothing is taken: the result as it was)
+          aJoin.Nullify();
+        }
+        if (!aJoin.IsNull())
+        {
+          if (aTouch.IsNull())
+          {
+            aTouch = aJoin;
+          }
+          else
+          {
+            aTouch->Merge(aJoin);
+          }
+        }
         if (!aTouch.IsNull())
         {
           for (int iS = 1; iS <= DStr.NbShapes(); iS++)
@@ -4666,6 +5068,27 @@ void ChFi3d_Builder::Compute()
                 const_cast<NCollection_List<TopoDS_Shape>&>(myCoup->NewFaces(itI.Value())),
                 aTouch);
             }
+          }
+        }
+        // an edge of the input cut there that the computation had not
+        // touched: its pieces, which Modified tells of as of any other's
+        if (!aJoin.IsNull())
+        {
+          NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> anInputE;
+          TopExp::MapShapes(myShape, TopAbs_EDGE, anInputE);
+          for (int iC = 1; iC <= aTouchCuts.Extent(); iC++)
+          {
+            const TopoDS_Shape& aCut = aTouchCuts.FindKey(iC);
+            if (!anInputE.Contains(aCut) || myCoup->IsSplit(aCut, TopAbs_IN)
+                || myCoup->IsSplit(aCut, TopAbs_OUT) || myCoup->IsSplit(aCut, TopAbs_ON))
+            {
+              continue;
+            }
+            NCollection_List<TopoDS_Shape> aPieces;
+            aPieces.Append(aCut);
+            ChFi3d_Remap(aPieces, aJoin);
+            BuilderSplits::Mark(myCoup->ChangeBuilder(), aCut, TopAbs_ON);
+            myCoup->ChangeBuilder().ChangeSplit(aCut, TopAbs_ON) = aPieces;
           }
         }
       }
