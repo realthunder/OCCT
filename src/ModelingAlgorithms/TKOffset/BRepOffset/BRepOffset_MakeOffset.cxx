@@ -161,6 +161,7 @@
 #include <climits>
 #include <cstdio>
 #include <cmath>
+#include <utility>
 #include <vector>
 // POP for NT
 #ifdef OCCT_DEBUG
@@ -1897,8 +1898,22 @@ void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRang
 
     ~SewnAnswerNet()
     {
-      if (theNbSewnAlongShrunkRounds != myNbSewnBefore && myMO.myDone
-          && !myMO.myOffsetShape.IsNull() && !IsSoundSolid(myMO.myOffsetShape))
+      if (theNbSewnAlongShrunkRounds == myNbSewnBefore || !myMO.myDone
+          || myMO.myOffsetShape.IsNull())
+      {
+        return;
+      }
+      bool isSound = false;
+      try
+      {
+        isSound = IsSoundSolid(myMO.myOffsetShape);
+      }
+      catch (...)
+      {
+        // (a destructor: nothing leaves it; an answer that cannot be looked
+        // at is none)
+      }
+      if (!isSound)
       {
         myMO.myDone  = false;
         myMO.myError = BRepOffset_UnknownError;
@@ -9141,118 +9156,135 @@ static void sewAlongShrunkRounds(const BRepOffset_MakeOffset*    theOwner,
       }
     }
   };
-  NCollection_List<TopoDS_Shape> aLone;
-  aLoneEdges(theFaces, aLone);
-  if (aLone.IsEmpty())
+  // (the sewing may throw: then nothing is taken either, and theFaces and
+  // theImage are as they were)
+  NCollection_List<TopoDS_Shape>                     aSewn;
+  std::vector<std::pair<TopoDS_Shape, TopoDS_Shape>> anImages;
+  try
   {
-    return;
-  }
-  double                                                 aTol = 0.;
-  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aLoneVertices, aLoneElsewhere;
-  for (NCollection_List<TopoDS_Shape>::Iterator anIt(aLone); anIt.More(); anIt.Next())
-  {
-    const TopoDS_Edge& anE   = TopoDS::Edge(anIt.Value());
-    double             aTolE = BRep_Tool::Tolerance(anE);
-    for (TopoDS_Iterator aVIt(anE); aVIt.More(); aVIt.Next())
-    {
-      aTolE = std::max(aTolE, BRep_Tool::Tolerance(TopoDS::Vertex(aVIt.Value())));
-    }
-    const BRepAdaptor_Curve aBAC(anE);
-    bool                    isOnLine = false;
-    for (size_t k = 0; k < aLines.size() && !isOnLine; ++k)
-    {
-      isOnLine = true;
-      for (int j = 0; j <= 2 && isOnLine; ++j)
-      {
-        const gp_Pnt aP = aBAC.Value(aBAC.FirstParameter()
-                                     + (aBAC.LastParameter() - aBAC.FirstParameter()) * j / 2.);
-        isOnLine        = aLines[k].Distance(aP) <= aTolE + Precision::Confusion();
-      }
-    }
-    if (!isOnLine)
-    {
-      aLoneElsewhere.Add(anE);
-      continue;
-    }
-    aTol = std::max(aTol, aTolE);
-    for (TopoDS_Iterator aVIt(anE); aVIt.More(); aVIt.Next())
-    {
-      aLoneVertices.Add(aVIt.Value());
-    }
-  }
-  if (aLoneVertices.IsEmpty())
-  {
-    return;
-  }
-  BRepBuilderAPI_Sewing aSew(2. * aTol, true, false, true, false);
-  for (NCollection_List<TopoDS_Shape>::Iterator anIt(theFaces); anIt.More(); anIt.Next())
-  {
-    aSew.Add(anIt.Value());
-  }
-  aSew.Perform();
-  if (aSew.NbContigousEdges() == 0)
-  {
-    return;
-  }
-  NCollection_List<TopoDS_Shape> aSewn;
-  for (NCollection_List<TopoDS_Shape>::Iterator anIt(theFaces); anIt.More(); anIt.Next())
-  {
-    const TopoDS_Shape& aF = anIt.Value();
-    if (!aSew.IsModified(aF))
-    {
-      aSewn.Append(aF);
-      continue;
-    }
-    const TopoDS_Shape aNewF    = aSew.Modified(aF);
-    bool               isAtLine = false;
-    for (TopExp_Explorer anExp(aF, TopAbs_VERTEX); anExp.More() && !isAtLine; anExp.Next())
-    {
-      isAtLine = aLoneVertices.Contains(anExp.Current());
-    }
-    if (aNewF.IsNull() || aNewF.ShapeType() != TopAbs_FACE || !isAtLine)
+    NCollection_List<TopoDS_Shape> aLone;
+    aLoneEdges(theFaces, aLone);
+    if (aLone.IsEmpty())
     {
       return;
     }
-    aSewn.Append(aNewF.Oriented(aF.Orientation()));
-  }
-  NCollection_List<TopoDS_Shape> aLoneNow;
-  aLoneEdges(aSewn, aLoneNow);
-  if (aLoneNow.Extent() != aLoneElsewhere.Extent())
-  {
-    return;
-  }
-  for (NCollection_List<TopoDS_Shape>::Iterator anIt(aLoneNow); anIt.More(); anIt.Next())
-  {
-    if (!aLoneElsewhere.Contains(anIt.Value()))
+    double                                                 aTol = 0.;
+    NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aLoneVertices, aLoneElsewhere;
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(aLone); anIt.More(); anIt.Next())
+    {
+      const TopoDS_Edge& anE   = TopoDS::Edge(anIt.Value());
+      double             aTolE = BRep_Tool::Tolerance(anE);
+      for (TopoDS_Iterator aVIt(anE); aVIt.More(); aVIt.Next())
+      {
+        aTolE = std::max(aTolE, BRep_Tool::Tolerance(TopoDS::Vertex(aVIt.Value())));
+      }
+      const BRepAdaptor_Curve aBAC(anE);
+      bool                    isOnLine = false;
+      for (size_t k = 0; k < aLines.size() && !isOnLine; ++k)
+      {
+        isOnLine = true;
+        for (int j = 0; j <= 2 && isOnLine; ++j)
+        {
+          const gp_Pnt aP = aBAC.Value(aBAC.FirstParameter()
+                                       + (aBAC.LastParameter() - aBAC.FirstParameter()) * j / 2.);
+          isOnLine        = aLines[k].Distance(aP) <= aTolE + Precision::Confusion();
+        }
+      }
+      if (!isOnLine)
+      {
+        aLoneElsewhere.Add(anE);
+        continue;
+      }
+      aTol = std::max(aTol, aTolE);
+      for (TopoDS_Iterator aVIt(anE); aVIt.More(); aVIt.Next())
+      {
+        aLoneVertices.Add(aVIt.Value());
+      }
+    }
+    if (aLoneVertices.IsEmpty())
     {
       return;
     }
-  }
-  // what the faces and their edges became
-  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aRoots, aDone;
-  for (NCollection_List<TopoDS_Shape>::Iterator anIt(theImage.Roots()); anIt.More(); anIt.Next())
-  {
-    aRoots.Add(anIt.Value());
-  }
-  const auto aBind = [&](const TopoDS_Shape& theOld, const TopoDS_Shape& theNew) {
-    if (!theNew.IsNull() && !theNew.IsSame(theOld) && theNew.ShapeType() == theOld.ShapeType()
-        && !theImage.HasImage(theOld) && (theImage.IsImage(theOld) || aRoots.Contains(theOld)))
+    BRepBuilderAPI_Sewing aSew(2. * aTol, true, false, true, false);
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(theFaces); anIt.More(); anIt.Next())
     {
-      theImage.Bind(theOld, theNew.Oriented(theOld.Orientation()));
+      aSew.Add(anIt.Value());
     }
-  };
-  NCollection_List<TopoDS_Shape>::Iterator aNewIt(aSewn);
-  for (NCollection_List<TopoDS_Shape>::Iterator anIt(theFaces); anIt.More();
-       anIt.Next(), aNewIt.Next())
-  {
-    aBind(anIt.Value(), aNewIt.Value());
-    for (TopExp_Explorer anExp(anIt.Value(), TopAbs_EDGE); anExp.More(); anExp.Next())
+    aSew.Perform();
+    if (aSew.NbContigousEdges() == 0)
     {
-      const TopoDS_Shape& anE = anExp.Current();
-      if (aDone.Add(anE) && aSew.IsModifiedSubShape(anE))
+      return;
+    }
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(theFaces); anIt.More(); anIt.Next())
+    {
+      const TopoDS_Shape& aF = anIt.Value();
+      if (!aSew.IsModified(aF))
       {
-        aBind(anE, aSew.ModifiedSubShape(anE));
+        aSewn.Append(aF);
+        continue;
       }
+      const TopoDS_Shape aNewF    = aSew.Modified(aF);
+      bool               isAtLine = false;
+      for (TopExp_Explorer anExp(aF, TopAbs_VERTEX); anExp.More() && !isAtLine; anExp.Next())
+      {
+        isAtLine = aLoneVertices.Contains(anExp.Current());
+      }
+      if (aNewF.IsNull() || aNewF.ShapeType() != TopAbs_FACE || !isAtLine)
+      {
+        return;
+      }
+      aSewn.Append(aNewF.Oriented(aF.Orientation()));
+    }
+    NCollection_List<TopoDS_Shape> aLoneNow;
+    aLoneEdges(aSewn, aLoneNow);
+    if (aLoneNow.Extent() != aLoneElsewhere.Extent())
+    {
+      return;
+    }
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(aLoneNow); anIt.More(); anIt.Next())
+    {
+      if (!aLoneElsewhere.Contains(anIt.Value()))
+      {
+        return;
+      }
+    }
+    // what the faces and their edges became
+    NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aRoots, aDone;
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(theImage.Roots()); anIt.More(); anIt.Next())
+    {
+      aRoots.Add(anIt.Value());
+    }
+    const auto aNote = [&](const TopoDS_Shape& theOld, const TopoDS_Shape& theNew) {
+      if (!theNew.IsNull() && !theNew.IsSame(theOld) && theNew.ShapeType() == theOld.ShapeType()
+          && !theImage.HasImage(theOld) && (theImage.IsImage(theOld) || aRoots.Contains(theOld)))
+      {
+        anImages.push_back({theOld, theNew.Oriented(theOld.Orientation())});
+      }
+    };
+    NCollection_List<TopoDS_Shape>::Iterator aNewIt(aSewn);
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(theFaces); anIt.More();
+         anIt.Next(), aNewIt.Next())
+    {
+      aNote(anIt.Value(), aNewIt.Value());
+      for (TopExp_Explorer anExp(anIt.Value(), TopAbs_EDGE); anExp.More(); anExp.Next())
+      {
+        const TopoDS_Shape& anE = anExp.Current();
+        if (aDone.Add(anE) && aSew.IsModifiedSubShape(anE))
+        {
+          aNote(anE, aSew.ModifiedSubShape(anE));
+        }
+      }
+    }
+  }
+  catch (Standard_Failure const&)
+  {
+    return;
+  }
+  for (const std::pair<TopoDS_Shape, TopoDS_Shape>& anImage : anImages)
+  {
+    if (!theImage.HasImage(anImage.first))
+    {
+      theImage.Bind(anImage.first, anImage.second);
     }
   }
   theFaces = aSewn;
