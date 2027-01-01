@@ -1294,8 +1294,13 @@ static bool ChFi3d_FindTouchingWires(const TopoDS_Shape& theResult,
             }
             else if (!aV1.IsNull() || !aV2.IsNull())
             {
+              // (the vertex no looser than the edges may be: a loose one that
+              // swallows a point of the other wire is a pinch the computation
+              // made, at every size, and not two wires that touch)
               aV = aV1.IsNull() ? aV2 : aV1;
-              if (BRep_Tool::Pnt(aV).Distance(aV1.IsNull() ? aP1 : aP2) > BRep_Tool::Tolerance(aV))
+              if (BRep_Tool::Tolerance(aV) > theTol3d
+                  || BRep_Tool::Pnt(aV).Distance(aV1.IsNull() ? aP1 : aP2)
+                       > BRep_Tool::Tolerance(aV))
               {
                 return false;
               }
@@ -1315,7 +1320,15 @@ static bool ChFi3d_FindTouchingWires(const TopoDS_Shape& theResult,
               {
                 theCuts.Add(aKey, std::vector<TouchCut>());
               }
-              theCuts.ChangeFromKey(aKey).push_back({aT1, aV});
+              // (a vertex of the other wire, which both its edges there
+              // touch: one cut)
+              std::vector<TouchCut>& aCuts = theCuts.ChangeFromKey(aKey);
+              if (std::none_of(aCuts.begin(), aCuts.end(), [&aV](const TouchCut& theC) {
+                    return theC.Vertex.IsSame(aV);
+                  }))
+              {
+                aCuts.push_back({aT1, aV});
+              }
             }
             if (aV2.IsNull())
             {
@@ -1324,7 +1337,13 @@ static bool ChFi3d_FindTouchingWires(const TopoDS_Shape& theResult,
               {
                 theCuts.Add(aKey, std::vector<TouchCut>());
               }
-              theCuts.ChangeFromKey(aKey).push_back({aT2, aV});
+              std::vector<TouchCut>& aCuts = theCuts.ChangeFromKey(aKey);
+              if (std::none_of(aCuts.begin(), aCuts.end(), [&aV](const TouchCut& theC) {
+                    return theC.Vertex.IsSame(aV);
+                  }))
+              {
+                aCuts.push_back({aT2, aV});
+              }
             }
           }
         }
