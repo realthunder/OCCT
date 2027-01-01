@@ -14,6 +14,7 @@
 // Alternatively, this file may be used under the terms of Open CASCADE
 // commercial license or contractual agreement.
 
+#include <BRepOffset_SectionTie.pxx>
 #include <BRepOffset_Tool.hxx>
 #include <BRep_CurveRepresentation.hxx>
 
@@ -1746,7 +1747,7 @@ static void CheckIntersFF(const BOPDS_PDS&                                      
     // shape lies in space. A dome on a cylinder, the cylinder removed: the
     // circle below the dome's edge, turned by 40 degrees, and a valid solid
     // of 151.12 for 100.73.
-    double aTieDist[2] = {RealLast(), RealLast()};
+    double aTieDist[3] = {RealLast(), RealLast(), RealLast()};
     auto   aDistTo     = [](const TopoDS_Shape& theS, const TopoDS_Face& theF) {
       if (theF.IsNull())
       {
@@ -1773,6 +1774,7 @@ static void CheckIntersFF(const BOPDS_PDS&                                      
         MinDist         = aDist;
         NearestCompound = aCompound;
         aTieDist[0]     = RealLast();
+        aTieDist[2]     = RealLast();
       }
       else if (aDist <= MinDist + aTol && !NearestCompound.IsNull())
       {
@@ -1783,6 +1785,30 @@ static void CheckIntersFF(const BOPDS_PDS&                                      
         }
         const double aD2 = aDistTo(aCompound, theRefFace2);
         const double aD1 = aDistTo(aCompound, theRefFace1);
+        // (inward, on a removed face: the block nearest that face, before
+        // either -- BRepOffset_SectionTie.pxx)
+        const TopoDS_Face& aTieFace = BRepOffset_SectionTieFace();
+        if (!aTieFace.IsNull())
+        {
+          if (aTieDist[2] == RealLast())
+          {
+            aTieDist[2] = aDistTo(NearestCompound, aTieFace);
+          }
+          const double aD0 = aDistTo(aCompound, aTieFace);
+          if (aD0 < aTieDist[2] - aTol)
+          {
+            MinDist         = std::min(MinDist, aDist);
+            NearestCompound = aCompound;
+            aTieDist[0]     = aD2;
+            aTieDist[1]     = aD1;
+            aTieDist[2]     = aD0;
+            continue;
+          }
+          if (aD0 > aTieDist[2] + aTol)
+          {
+            continue;
+          }
+        }
         if (aD2 < aTieDist[0] - aTol || (aD2 <= aTieDist[0] + aTol && aD1 < aTieDist[1] - aTol))
         {
           MinDist         = std::min(MinDist, aDist);
@@ -5864,7 +5890,12 @@ void BRepOffset_Tool::ExtentFace(
         // ran on across the cylinder.
         EnLargeFace(TopoDS::Face(FTB), StopFace, false, true, true, true, true, 3);
         TopoDS_Face NullFace;
-        BRepOffset_Tool::Inter3D(EF, StopFace, LInt1, LInt2, Side, E, NullFace, NullFace);
+        {
+          // inward a tie of two sections goes to the removed face itself
+          BRepOffset_SectionTieScope aTieScope(BRepOffset_IsRemovedCutInward() ? TopoDS::Face(FTB)
+                                                                               : NullFace);
+          BRepOffset_Tool::Inter3D(EF, StopFace, LInt1, LInt2, Side, E, NullFace, NullFace);
+        }
         StartSectionsFarFrom(E, EF, StopFace, LInt1, LInt2, false, true);
         // No intersection, it may happen for example for a chosen (non-offsetted) planar face and
         // its neighbour offsetted cylindrical face, if the offset is directed so that

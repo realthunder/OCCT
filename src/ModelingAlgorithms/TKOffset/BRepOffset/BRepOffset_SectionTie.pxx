@@ -1,0 +1,69 @@
+// Copyright (c) 2026 OPEN CASCADE SAS
+//
+// This file is part of Open CASCADE Technology software library.
+//
+// This library is free software; you can redistribute it and/or modify it under
+// the terms of the GNU Lesser General Public License version 2.1 as published
+// by the Free Software Foundation, with special exception defined in the file
+// OCCT_LGPL_EXCEPTION.txt. Consult the file LICENSE_LGPL_21.txt included in OCCT
+// distribution for complete text of the license and disclaimer of any warranty.
+//
+// Alternatively, this file may be used under the terms of Open CASCADE
+// commercial license or contractual agreement.
+
+#ifndef BRepOffset_SectionTie_HeaderFile
+#define BRepOffset_SectionTie_HeaderFile
+
+#include <TopoDS_Face.hxx>
+
+//! The removed face a section is made on, while it is cut by the offset of
+//! a face beside it and the offset is inward; null otherwise. Of two blocks
+//! of section as near as each other to the edge the two faces share,
+//! BRepOffset_Tool::Inter3D() then keeps the one nearest this face: the
+//! wall ends at the opening. A capsule's wall, its dome removed: the
+//! wall's offset cuts the dome's sphere in two circles, one in the dome and
+//! one as far below its edge. A box's wall beside a removed round: its
+//! offset cuts the round's cylinder in two lines, one on the round and one
+//! as far past the edge, inside the box. The first found was kept, or the
+//! one nearest the face that stays -- which is right outward, where it is
+//! left so (the wall of a dome, the cylinder under it removed, is cut off
+//! by the cylinder's surface carried on).
+inline TopoDS_Face& BRepOffset_SectionTieFace()
+{
+  static thread_local TopoDS_Face aFace;
+  return aFace;
+}
+
+//! Set by BRepOffset_MakeOffset while the removed faces are cut by the
+//! offsets beside them and the offset is inward, in either join: the
+//! removed face cut is then the tie's face (BRepOffset_Tool::ExtentFace(),
+//! BRepOffset_Inter3d::ContextIntByInt()).
+inline bool& BRepOffset_IsRemovedCutInward()
+{
+  static thread_local bool anIs = false;
+  return anIs;
+}
+
+//! Sets BRepOffset_IsRemovedCutInward() for a scope.
+struct BRepOffset_RemovedCutInwardScope
+{
+  explicit BRepOffset_RemovedCutInwardScope(const bool theIs)
+  {
+    BRepOffset_IsRemovedCutInward() = theIs;
+  }
+
+  ~BRepOffset_RemovedCutInwardScope() { BRepOffset_IsRemovedCutInward() = false; }
+};
+
+//! Sets the tie's face for a scope.
+struct BRepOffset_SectionTieScope
+{
+  explicit BRepOffset_SectionTieScope(const TopoDS_Face& theFace)
+  {
+    BRepOffset_SectionTieFace() = theFace;
+  }
+
+  ~BRepOffset_SectionTieScope() { BRepOffset_SectionTieFace().Nullify(); }
+};
+
+#endif

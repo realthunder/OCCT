@@ -28,6 +28,7 @@
 #include <BRepLib_MakePolygon.hxx>
 #include <BRepLib_MakeVertex.hxx>
 #include <BRepOffset_Analyse.hxx>
+#include <BRepOffset_SectionTie.pxx>
 #include <BRepOffset_Inter3d.hxx>
 #include <BRepOffset_Interval.hxx>
 #include <NCollection_List.hxx>
@@ -2341,13 +2342,18 @@ void BRepOffset_Inter3d::ContextIntByInt(
               }
             }
           }
-          if (aRefEdges.Extent() > 1)
           {
-            BRepOffset_Tool::Inter3D(WCF, NF, LInt1, LInt2, Side, aRefEdges, CF, F);
-          }
-          else
-          {
-            BRepOffset_Tool::Inter3D(WCF, NF, LInt1, LInt2, Side, E, CF, F);
+            // inward a tie of two sections goes to the removed face itself
+            BRepOffset_SectionTieScope aTieScope(BRepOffset_IsRemovedCutInward() ? CF
+                                                                                 : TopoDS_Face());
+            if (aRefEdges.Extent() > 1)
+            {
+              BRepOffset_Tool::Inter3D(WCF, NF, LInt1, LInt2, Side, aRefEdges, CF, F);
+            }
+            else
+            {
+              BRepOffset_Tool::Inter3D(WCF, NF, LInt1, LInt2, Side, E, CF, F);
+            }
           }
           SetDone(NF, CF);
           BRepOffset_Tool::StartSectionsFarFrom(bEdge ? TopoDS_Shape(E) : aS, WCF, NF, LInt1, LInt2);

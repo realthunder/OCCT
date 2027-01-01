@@ -29,6 +29,7 @@ set(OCCT_BRepOffset_FILES
   BRepOffset_Mode.hxx
   BRepOffset_Offset.cxx
   BRepOffset_Offset.hxx
+  BRepOffset_SectionTie.pxx
   BRepOffset_SimpleOffset.cxx
   BRepOffset_SimpleOffset.hxx
   BRepOffset_Offset.lxx

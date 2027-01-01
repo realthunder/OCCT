@@ -68,6 +68,7 @@
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepOffset_Inter2d.hxx>
 #include <BRepOffset_BySplits.pxx>
+#include <BRepOffset_SectionTie.pxx>
 #include <BRepOffset_InsideOut.pxx>
 #include <BRepOffset_Inter3d.hxx>
 #include <BRepOffset_MakeOffset.hxx>
@@ -8907,15 +8908,20 @@ void BRepOffset_MakeOffset::BuildOffsetByInter(const Message_ProgressRange& theR
     return;
   }
   // Intersection with caps.
-  Inter3.ContextIntByInt(myFaces,
-                         ExtentContext,
-                         MapSF,
-                         myAnalyse,
-                         MES,
-                         Build,
-                         Failed,
-                         aPSOuter.Next(aSteps(BuildOffsetByInter_ContextIntByInt)),
-                         myIsPlanar);
+  {
+    // (inward a tie of two sections goes to the removed face itself:
+    // BRepOffset_SectionTie.pxx)
+    BRepOffset_RemovedCutInwardScope anInwardScope(myOffset < 0.);
+    Inter3.ContextIntByInt(myFaces,
+                           ExtentContext,
+                           MapSF,
+                           myAnalyse,
+                           MES,
+                           Build,
+                           Failed,
+                           aPSOuter.Next(aSteps(BuildOffsetByInter_ContextIntByInt)),
+                           myIsPlanar);
+  }
   if (!aPSOuter.More())
   {
     myError = BRepOffset_UserBreak;
@@ -11469,7 +11475,12 @@ void BRepOffset_MakeOffset::ToContext(
     BOF = MapSF(S);
     F   = TopoDS::Face(BOF.Face());
     NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher> aSteps, aStepSides;
-    BRepOffset_Tool::ExtentFace(F, Created, MEF, Side, myTol, NF, &aSteps, &aStepSides);
+    {
+      // (inward a tie of two sections goes to the removed face itself:
+      // BRepOffset_SectionTie.pxx)
+      BRepOffset_RemovedCutInwardScope anInwardScope(myOffset < 0.);
+      BRepOffset_Tool::ExtentFace(F, Created, MEF, Side, myTol, NF, &aSteps, &aStepSides);
+    }
     // A section's end at a step is marked as such -- the step is the
     // vertex's image -- which is how ContextIntByArc knows not to stretch the
     // section past it. Whether the step itself bounds the face is settled
