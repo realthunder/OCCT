@@ -8841,6 +8841,125 @@ static bool offsetsMeetAt(
 
 //=================================================================================================
 
+// The two long edges of a face whose offset is no surface but a curve: a
+// torus or cylinder offset by its radius (BRepOffset_Degenerated). They are
+// the edges that are no seam, not degenerated, and -- where
+// theIsWithPointEdges -- do not shrink to a point with the face, as the arc
+// does at either end of a round between two flats. Only where there are
+// two, running alike: the same range, and at five parameters the same point
+// once moved by the offset along the face's normal. And only where no edge
+// that shrinks to a point would be given a tube (a convex one outward, a
+// concave one inward): the tube of an arc whose radius is its own is no
+// surface either.
+static bool longEdgesOfVanishedFace(const TopoDS_Face&        theF,
+                                    const double              theOffset,
+                                    const BRepOffset_Analyse& theAnalyse,
+                                    const bool                theIsWithPointEdges,
+                                    TopoDS_Edge               theLong[2])
+{
+  const double              anOff = theF.Orientation() == TopAbs_REVERSED ? -theOffset : theOffset;
+  TopLoc_Location           aLoc;
+  occ::handle<Geom_Surface> aS = BRep_Tool::Surface(theF, aLoc);
+  if (aS.IsNull())
+  {
+    return false;
+  }
+  if (occ::handle<Geom_RectangularTrimmedSurface> aRT =
+        occ::down_cast<Geom_RectangularTrimmedSurface>(aS))
+  {
+    aS = aRT->BasisSurface();
+  }
+  if (!aS->IsKind(STANDARD_TYPE(Geom_ToroidalSurface))
+      && !aS->IsKind(STANDARD_TYPE(Geom_CylindricalSurface)))
+  {
+    return false;
+  }
+  BRepOffset_Status aStatus = BRepOffset_Good;
+  BRepOffset::Surface(aS, anOff, aStatus);
+  if (aStatus != BRepOffset_Degenerated)
+  {
+    return false;
+  }
+  // a point of an edge's pcurve moved by the offset; false where the face
+  // has no normal there
+  const auto aMoved = [&](const occ::handle<Geom2d_Curve>& theC, const double theU, gp_Pnt& theP) {
+    const gp_Pnt2d aUV = theC->Value(theU);
+    gp_Vec         aD1U, aD1V;
+    aS->D1(aUV.X(), aUV.Y(), theP, aD1U, aD1V);
+    const gp_Vec aN = aD1U.Crossed(aD1V);
+    if (aN.Magnitude() < gp::Resolution())
+    {
+      return false;
+    }
+    theP.Translate(aN.Normalized() * anOff);
+    return true;
+  };
+  const ChFiDS_TypeOfConcavity aTubeType = theOffset > 0. ? ChFiDS_Convex : ChFiDS_Concave;
+  int                          aNbLong   = 0;
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aSeen;
+  for (TopExp_Explorer anExp(theF, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Edge& anE = TopoDS::Edge(anExp.Current());
+    if (!aSeen.Add(anE) || BRep_Tool::Degenerated(anE) || BRepTools::IsReallyClosed(anE, theF))
+    {
+      continue;
+    }
+    double                          aPF, aPL;
+    const occ::handle<Geom2d_Curve> aPC     = BRep_Tool::CurveOnSurface(anE, theF, aPF, aPL);
+    bool                            isPoint = theIsWithPointEdges && !aPC.IsNull();
+    gp_Pnt                          aFirst;
+    for (int k = 0; k <= 4 && isPoint; ++k)
+    {
+      gp_Pnt aP;
+      isPoint = aMoved(aPC, aPF + (aPL - aPF) * k / 4., aP);
+      if (k == 0)
+      {
+        aFirst = aP;
+      }
+      isPoint = isPoint && aP.Distance(aFirst) <= 10. * Precision::Confusion();
+    }
+    if (isPoint)
+    {
+      const NCollection_List<BRepOffset_Interval>& aType = theAnalyse.Type(anE);
+      if (aType.IsEmpty() || aType.First().Type() == aTubeType)
+      {
+        return false;
+      }
+      continue;
+    }
+    if (aNbLong < 2)
+    {
+      theLong[aNbLong] = anE;
+    }
+    ++aNbLong;
+  }
+  if (aNbLong != 2)
+  {
+    return false;
+  }
+  double                          aF1, aL1, aF2, aL2;
+  const occ::handle<Geom2d_Curve> aC1 = BRep_Tool::CurveOnSurface(theLong[0], theF, aF1, aL1);
+  const occ::handle<Geom2d_Curve> aC2 = BRep_Tool::CurveOnSurface(theLong[1], theF, aF2, aL2);
+  if (aC1.IsNull() || aC2.IsNull() || std::abs(aF1 - aF2) > Precision::PConfusion()
+      || std::abs(aL1 - aL2) > Precision::PConfusion())
+  {
+    return false;
+  }
+  for (int k = 0; k <= 4; ++k)
+  {
+    const double u = aF1 + (aL1 - aF1) * k / 4.;
+    gp_Pnt       aP1, aP2;
+    if (!aMoved(aC1, u, aP1) || !aMoved(aC2, u, aP2)
+        || aP1.Distance(aP2) > 10. * Precision::Confusion())
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+//=================================================================================================
+
 void BRepOffset_MakeOffset::MakeOffsetFaces(
   NCollection_DataMap<TopoDS_Shape, BRepOffset_Offset, TopTools_ShapeMapHasher>& theMapSF,
   const Message_ProgressRange&                                                   theRange)
@@ -8859,90 +8978,24 @@ void BRepOffset_MakeOffset::MakeOffsetFaces(
   // image between them: the faces either side of it meet there. Each built
   // that image for itself, and nothing joined the two. From fix level 5 the
   // one made first is the other's too (aTwins: each of the two edges to the
-  // other). Only where the two run alike: the same range, and at a
-  // parameter the same point once moved.
+  // other). Only where the two run alike (longEdgesOfVanishedFace). With the
+  // Arc join a round between two flats is such a face as well, the arcs at
+  // its ends shrinking to points; the Intersection join keeps a face of no
+  // area for it, and what comes of that differs from a corner to its mirror
+  // image, so there the rule stays with the faces that have no such arcs.
   NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher> aTwins;
   if (BRepOffset_FixLevel() >= 5)
   {
     for (aItLF.Initialize(aLF); aItLF.More(); aItLF.Next())
     {
       const TopoDS_Face& aF = TopoDS::Face(aItLF.Value());
-      double             anOff = myFaceOffset.IsBound(aF) ? myFaceOffset(aF) : myOffset;
-      if (aF.Orientation() == TopAbs_REVERSED)
-      {
-        anOff = -anOff;
-      }
-      TopLoc_Location           aLoc;
-      occ::handle<Geom_Surface> aS = BRep_Tool::Surface(aF, aLoc);
-      if (aS.IsNull())
-      {
-        continue;
-      }
-      if (occ::handle<Geom_RectangularTrimmedSurface> aRT =
-            occ::down_cast<Geom_RectangularTrimmedSurface>(aS))
-      {
-        aS = aRT->BasisSurface();
-      }
-      if (!aS->IsKind(STANDARD_TYPE(Geom_ToroidalSurface))
-          && !aS->IsKind(STANDARD_TYPE(Geom_CylindricalSurface)))
-      {
-        continue;
-      }
-      BRepOffset_Status aStatus = BRepOffset_Good;
-      BRepOffset::Surface(aS, anOff, aStatus);
-      if (aStatus != BRepOffset_Degenerated)
-      {
-        continue;
-      }
-      TopoDS_Edge                                            aLong[2];
-      int                                                    aNbLong = 0;
-      NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aSeen;
-      for (TopExp_Explorer anExp(aF, TopAbs_EDGE); anExp.More(); anExp.Next())
-      {
-        const TopoDS_Edge& anE = TopoDS::Edge(anExp.Current());
-        if (!aSeen.Add(anE) || BRep_Tool::Degenerated(anE) || BRepTools::IsReallyClosed(anE, aF))
-        {
-          continue;
-        }
-        if (aNbLong < 2)
-        {
-          aLong[aNbLong] = anE;
-        }
-        ++aNbLong;
-      }
-      if (aNbLong != 2 || aTwins.IsBound(aLong[0]) || aTwins.IsBound(aLong[1]))
-      {
-        continue;
-      }
-      double                          aF1, aL1, aF2, aL2;
-      const occ::handle<Geom2d_Curve> aC1 = BRep_Tool::CurveOnSurface(aLong[0], aF, aF1, aL1);
-      const occ::handle<Geom2d_Curve> aC2 = BRep_Tool::CurveOnSurface(aLong[1], aF, aF2, aL2);
-      if (aC1.IsNull() || aC2.IsNull() || std::abs(aF1 - aF2) > Precision::PConfusion()
-          || std::abs(aL1 - aL2) > Precision::PConfusion())
-      {
-        continue;
-      }
-      bool areAlike = true;
-      for (int k = 0; k <= 4 && areAlike; ++k)
-      {
-        const double u = aF1 + (aL1 - aF1) * k / 4.;
-        gp_Pnt       aP[2];
-        for (int j = 0; j < 2 && areAlike; ++j)
-        {
-          const gp_Pnt2d aUV = (j == 0 ? aC1 : aC2)->Value(u);
-          gp_Vec         aD1U, aD1V;
-          aS->D1(aUV.X(), aUV.Y(), aP[j], aD1U, aD1V);
-          gp_Vec aN = aD1U.Crossed(aD1V);
-          if (aN.Magnitude() < gp::Resolution())
-          {
-            areAlike = false;
-            break;
-          }
-          aP[j].Translate(aN.Normalized() * anOff);
-        }
-        areAlike = areAlike && aP[0].Distance(aP[1]) <= 10. * Precision::Confusion();
-      }
-      if (areAlike)
+      TopoDS_Edge        aLong[2];
+      if (longEdgesOfVanishedFace(aF,
+                                  myFaceOffset.IsBound(aF) ? myFaceOffset(aF) : myOffset,
+                                  myAnalyse,
+                                  myJoin == GeomAbs_Arc,
+                                  aLong)
+          && !aTwins.IsBound(aLong[0]) && !aTwins.IsBound(aLong[1]))
       {
         aTwins.Bind(aLong[0], aLong[1]);
         aTwins.Bind(aLong[1], aLong[0]);
@@ -9005,13 +9058,24 @@ void BRepOffset_MakeOffset::MakeOffsetFaces(
             ShapeTgt.Bind(aTwin, OTE);
             TopoDS_Vertex aTV1, aTV2;
             TopExp::Vertices(aTwin, aTV1, aTV2);
-            if (!ShapeTgt.IsBound(aTV1))
+            // (its ends as any tangent edge's: the image is the vertex's for
+            // every face only where their offsets of it meet -- at the end of
+            // a round between two flats the face across the end has its own)
+            const TopoDS_Vertex aTV[2]  = {aTV1, aTV2};
+            const TopoDS_Vertex anOV[2] = {OV1, OV2};
+            for (int k = 0; k < 2; ++k)
             {
-              ShapeTgt.Bind(aTV1, OV1);
-            }
-            if (!ShapeTgt.IsBound(aTV2))
-            {
-              ShapeTgt.Bind(aTV2, OV2);
+              if (ShapeTgt.IsBound(aTV[k]))
+              {
+                continue;
+              }
+              NCollection_List<TopoDS_Shape> aTgtE;
+              myAnalyse.Edges(aTV[k], ChFiDS_Tangential, aTgtE);
+              if (aTgtE.Extent() == myAnalyse.Ancestors(aTV[k]).Extent()
+                  || offsetsMeetAt(aTV[k], myAnalyse, myFaceOffset, myOffset))
+              {
+                ShapeTgt.Bind(aTV[k], anOV[k]);
+              }
             }
           }
         }
@@ -11912,6 +11976,21 @@ void BRepOffset_MakeOffset::ToContext(
         for (itl.Initialize(LEA); itl.More() && !aTangentE.Contains(E); itl.Next())
         {
           const BRepOffset_Offset& OF = MapSF(itl.Value());
+          // A face whose offset is no surface but the one image of its two
+          // long edges (MakeOffsetFaces) has nothing to carry on to the
+          // removed face: the faces either side of it meet there.
+          TopoDS_Edge aLong[2];
+          if (BRepOffset_FixLevel() >= 5 && OF.Status() == BRepOffset_Degenerated
+              && itl.Value().ShapeType() == TopAbs_FACE
+              && longEdgesOfVanishedFace(
+                TopoDS::Face(itl.Value()),
+                myFaceOffset.IsBound(itl.Value()) ? myFaceOffset(itl.Value()) : myOffset,
+                myAnalyse,
+                myJoin == GeomAbs_Arc,
+                aLong))
+          {
+            continue;
+          }
           FacesToBuild.Add(itl.Value());
           MEF.Bind(OF.Generated(E), CF);
         }
