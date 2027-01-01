@@ -2756,10 +2756,12 @@ bool HasCoveredEdge(const TopoDS_Shape& theResult, const double theTolIn)
 }
 
 // Chamfers between planes cut the part by planes: every face they make is
-// flat. Whether <theResult> has a face that is not flat within <theTol>, on
-// a surface no face of <theShape> lies on and of a kind none of them has,
-// with <theVertex> within <theReach> of its box: the patch of a corner set
-// back there.
+// flat. Whether <theResult> has a face that is not flat within <theTol>, with
+// <theVertex> within <theReach> of its box, on a surface no face of
+// <theShape> lies on and of a kind no face of <theShape> that near the vertex
+// has (a curved face of the part beside the corner may come back on a copy of
+// its surface; one far off says nothing about this corner): the patch of a
+// corner set back there.
 bool HasPatchAt(const TopoDS_Shape&  theResult,
                 const TopoDS_Shape&  theShape,
                 const TopoDS_Vertex& theVertex,
@@ -2775,17 +2777,28 @@ bool HasPatchAt(const TopoDS_Shape&  theResult,
     }
     return aS;
   };
+  const gp_Pnt                                     aP = BRep_Tool::Pnt(theVertex);
   NCollection_Map<occ::handle<Standard_Transient>> anInput, aKinds;
   for (TopExp_Explorer anExp(theShape, TopAbs_FACE); anExp.More(); anExp.Next())
   {
     const occ::handle<Geom_Surface> aS = SurfaceOf(anExp.Current());
-    if (!aS.IsNull())
+    if (aS.IsNull())
     {
-      anInput.Add(aS);
+      continue;
+    }
+    anInput.Add(aS);
+    if (aS->IsKind(STANDARD_TYPE(Geom_Plane)) || aKinds.Contains(aS->DynamicType()))
+    {
+      continue;
+    }
+    Bnd_Box aBox;
+    BRepBndLib::Add(anExp.Current(), aBox, false);
+    aBox.Enlarge(theReach);
+    if (!aBox.IsOut(aP))
+    {
       aKinds.Add(aS->DynamicType());
     }
   }
-  const gp_Pnt aP = BRep_Tool::Pnt(theVertex);
   for (TopExp_Explorer anExp(theResult, TopAbs_FACE); anExp.More(); anExp.Next())
   {
     const occ::handle<Geom_Surface> aS = SurfaceOf(anExp.Current());
