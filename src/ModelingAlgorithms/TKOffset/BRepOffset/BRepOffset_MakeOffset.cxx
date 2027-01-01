@@ -6670,7 +6670,7 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
   // (BRepOffset_SectionTie.pxx). The Arc join has its tubes to go back to
   // there; this join has nothing, and its answer was valid and wrong -- the
   // boss on a plate with a round of 2 at its foot, the boss's side removed
-  // 0.5 inward: 1146.2603 where the wall led on is 1183.51. Upstream
+  // 0.5 inward: 1146.2603 where the wall led on is 1183.4885. Upstream
   // refuses it.
   if (theThickSolidDepth == 0 && !theIsOnAnalyticTwin && !theIsWatchingCutBack && !myThickening
       && !myOriginalFaces.IsEmpty() && myJoin == GeomAbs_Intersection && myOffset < 0.
@@ -6752,6 +6752,15 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
     {
       return;
     }
+    // Stopped by the user: no answer, and no second pass, which nobody could
+    // stop.
+    if (myError == BRepOffset_UserBreak || theRange.UserBreak())
+    {
+      myDone  = false;
+      myError = BRepOffset_UserBreak;
+      myOffsetShape.Nullify();
+      return;
+    }
     theIsCapLedOnOff = true;
     Initialize(aShape,
                anOffset,
@@ -6803,6 +6812,10 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
   const double           anOffset = myOffset;
   const bool             isInter  = myInter;
   const GeomAbs_JoinType aJoin    = myJoin;
+  // (an attempt begins: whether an offset led on was cut back along its own
+  // face, BRepOffset_SectionTie.pxx, is asked of the attempt whose answer is
+  // given -- of all its pieces, and of no attempt before it)
+  BRepOffset_IsLedOnBack() = false;
   MakeThickSolidAsGiven(theRange);
   if (myDone && BRepCheck_Analyzer(myOffsetShape).IsValid()
       && !(isManifoldAsked && HasEdgeOnMoreThanTwoFaces(myOffsetShape)))
@@ -6859,6 +6872,28 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
       aMO.SetOffsetOnFace(TopoDS::Face(*aF), anIt.Value());
     }
   }
+  // (the twin is an attempt of its own: where its answer is not taken, the
+  // given shape's stands with what was found of it)
+  struct CutBackOfGiven
+  {
+    const bool myWas;
+    bool       myIsTwinTaken = false;
+
+    CutBackOfGiven()
+        : myWas(BRepOffset_IsLedOnBack())
+    {
+      BRepOffset_IsLedOnBack() = false;
+    }
+
+    ~CutBackOfGiven()
+    {
+      if (!myIsTwinTaken)
+      {
+        BRepOffset_IsLedOnBack() = myWas;
+      }
+    }
+  } aCutBackOfGiven;
+
   theIsOnAnalyticTwin = true;
   try
   {
@@ -6928,6 +6963,7 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
       }
     }
   }
+  aCutBackOfGiven.myIsTwinTaken = true;
   TakeThickSolidOf(aMO, anOrigin, aNoMore);
   myImageOffset.Clear();
   for (NCollection_DataMap<TopoDS_Shape,

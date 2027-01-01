@@ -74,7 +74,7 @@ struct BRepOffset_RemovedCutInwardScope
 //! and as far above it, on the removed side, where the wall led on ends;
 //! only the first is found where the offset is not carried on far enough,
 //! and the wall was cut off inside the boss, valid, 1146.2603 where the
-//! tubes give 1172.0148 and the wall led on 1183.51.
+//! tubes give 1172.0148 and the wall led on 1183.4885.
 //! BRepOffset_MakeOffset::MakeThickSolid() then makes the answer with the
 //! tubes.
 inline bool& BRepOffset_IsLedOnBack()
