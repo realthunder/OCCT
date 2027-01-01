@@ -23,18 +23,32 @@
 #include <Standard_ErrorHandler.hxx>
 
 #include <BOPTools_AlgoTools.hxx>
+#include <BOPTools_AlgoTools3D.hxx>
 #include <BOPTools_Parallel.hxx>
 #include <BOPTools_Set.hxx>
 
 #include <Bnd_Box.hxx>
 
 #include <BRep_Builder.hxx>
+#include <BRep_Tool.hxx>
+
+#include <BRepAdaptor_Surface.hxx>
 
 #include <BRepBndLib.hxx>
 
 #include <BRepLib.hxx>
 
+#include <gp_Cone.hxx>
+#include <gp_Pnt.hxx>
+#include <gp_Pnt2d.hxx>
+
+#include <IntTools_Context.hxx>
+
+#include <Message_Report.hxx>
+
 #include <NCollection_DynamicArray.hxx>
+
+#include <Precision.hxx>
 
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 
@@ -51,6 +65,8 @@
 #include <TopoDS_Shape.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <NCollection_IndexedDataMap.hxx>
+
+#include <cmath>
 
 //=======================================================================
 // static methods declaration
@@ -374,7 +390,10 @@ public: //! @name Constructors
   //! Empty constructor
   FillGap()
       : myRunParallel(false),
-        myHasAdjacentFaces(false)
+        myHasAdjacentFaces(false),
+        myIsNarrowed(false),
+        myIsUndecided(false),
+        myHasTipInReach(false)
   {
   }
 
@@ -420,6 +439,7 @@ public: //! @name Perform the operation
   {
     OCC_CATCH_SIGNALS
 
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aMFAdjacent;
     try
     {
       Message_ProgressScope aPS(myRange, nullptr, 3);
@@ -427,7 +447,6 @@ public: //! @name Perform the operation
       myHistory = new BRepTools_History();
 
       // Find the faces adjacent to the faces of the feature
-      NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aMFAdjacent;
       FindAdjacentFaces(aMFAdjacent, aPS.Next());
       if (!aPS.More())
       {
@@ -443,7 +462,7 @@ public: //! @name Perform the operation
       // Extend the adjacent faces keeping the connection to the original faces
       NCollection_IndexedDataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>
         aFaceExtFaceMap;
-      ExtendAdjacentFaces(aMFAdjacent, aFaceExtFaceMap, aPS.Next());
+      ExtendAdjacentFaces(aMFAdjacent, aFaceExtFaceMap, false, aPS.Next());
       if (!aPS.More())
       {
         return;
@@ -457,7 +476,50 @@ public: //! @name Perform the operation
       // Make sure the warning will be given on the higher level
       myHasAdjacentFaces = true;
       myFaces.Clear();
+      myFacesNarrowed.Clear();
+      myIsNarrowed    = false;
+      myIsUndecided   = false;
+      myHasTipInReach = false;
     }
+
+    if (!myHasTipInReach)
+    {
+      return;
+    }
+
+    // A cone beside the feature has its tip within the extension. Beyond the
+    // tip lies the other nappe; every piece of a face made through it
+    // reaches the border of the extension, and no solid can be made of
+    // them. The faces are made a second time with the cone run on up to its
+    // tip at most, for the first attempt of the removal; what was made
+    // above stays as it is for the second.
+    const NCollection_IndexedDataMap<TopoDS_Shape,
+                                     NCollection_List<TopoDS_Shape>,
+                                     TopTools_ShapeMapHasher>
+                                         aFacesAsBefore   = myFaces;
+    const occ::handle<BRepTools_History> aHistoryAsBefore = myHistory;
+    try
+    {
+      myHistory = new BRepTools_History();
+      myFaces.Clear();
+      myFacesNarrowed.Clear();
+      myIsUndecided = false;
+
+      NCollection_IndexedDataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>
+        aFaceExtFaceMap;
+      ExtendAdjacentFaces(aMFAdjacent, aFaceExtFaceMap, true, Message_ProgressRange());
+      TrimExtendedFaces(aFaceExtFaceMap, Message_ProgressRange());
+
+      myHistoryNarrowed = myHistory;
+      myIsNarrowed      = !myFacesNarrowed.IsEmpty();
+    }
+    catch (Standard_Failure const&)
+    {
+      myFacesNarrowed.Clear();
+      myIsNarrowed = false;
+    }
+    myFaces   = aFacesAsBefore;
+    myHistory = aHistoryAsBefore;
   }
 
 public: //! @name Obtain the result
@@ -477,6 +539,26 @@ public: //! @name Obtain the result
     Faces() const
   {
     return myFaces;
+  }
+
+  //! Shows whether FacesNarrowed() is to be tried before Faces(): some
+  //! piece of an adjacent face lies beyond the face it continues, or a cone
+  //! was run on up to its tip only, and no piece was left undecided
+  bool IsNarrowed() const { return myIsNarrowed && !myIsUndecided; }
+
+  //! Returns the history of FacesNarrowed()
+  const occ::handle<BRepTools_History>& HistoryNarrowed() const
+  {
+    return myHistoryNarrowed.IsNull() ? myHistory : myHistoryNarrowed;
+  }
+
+  //! Returns the Images map of the adjacent faces without the pieces beyond
+  const NCollection_IndexedDataMap<TopoDS_Shape,
+                                   NCollection_List<TopoDS_Shape>,
+                                   TopTools_ShapeMapHasher>&
+    FacesNarrowed() const
+  {
+    return myFacesNarrowed;
   }
 
   //! Returns the initial solids participating in the feature removal
@@ -578,6 +660,7 @@ private: //! @name Private methods performing the operation
     const NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>& theMFAdjacent,
     NCollection_IndexedDataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>&
                                  theFaceExtFaceMap,
+    const bool                   theToStopAtTip,
     const Message_ProgressRange& theRange)
   {
     // Get the extension value for the faces - half of the diagonal of bounding box of the feature
@@ -591,9 +674,49 @@ private: //! @name Private methods performing the operation
     for (int i = 1; i <= aNbFA && aPS.More(); ++i, aPS.Next())
     {
       const TopoDS_Face& aF = TopoDS::Face(theMFAdjacent(i));
-      // Extend the face
+      // Extend the face. A cone whose tip is within the extension is noted,
+      // and, where asked, run on up to its tip at most.
+      bool   isExtVMin = true, isExtVMax = true;
+      double aToTip = 0.0;
+      {
+        const BRepAdaptor_Surface aBAS(aF);
+        if (aBAS.GetType() == GeomAbs_Cone)
+        {
+          const gp_Cone aCone = aBAS.Cone();
+          const double  aSin  = std::sin(aCone.SemiAngle());
+          if (std::abs(aSin) > gp::Resolution())
+          {
+            const double aVTip = -aCone.RefRadius() / aSin;
+            if (aVTip >= aBAS.LastVParameter() && aVTip - aBAS.LastVParameter() < anExtLength)
+            {
+              isExtVMax = false;
+              aToTip    = aVTip - aBAS.LastVParameter();
+            }
+            else if (aVTip <= aBAS.FirstVParameter()
+                     && aBAS.FirstVParameter() - aVTip < anExtLength)
+            {
+              isExtVMin = false;
+              aToTip    = aBAS.FirstVParameter() - aVTip;
+            }
+          }
+        }
+      }
+      if (!isExtVMin || !isExtVMax)
+      {
+        myHasTipInReach = true;
+      }
+      if (!theToStopAtTip)
+      {
+        isExtVMin = isExtVMax = true;
+        aToTip                = 0.0;
+      }
       TopoDS_Face aFExt;
-      BRepLib::ExtendFace(aF, anExtLength, true, true, true, true, aFExt);
+      BRepLib::ExtendFace(aF, anExtLength, true, true, isExtVMin, isExtVMax, aFExt);
+      if (aToTip > Precision::Confusion())
+      {
+        const TopoDS_Face aFShort = aFExt;
+        BRepLib::ExtendFace(aFShort, aToTip, false, false, !isExtVMin, !isExtVMax, aFExt);
+      }
       theFaceExtFaceMap.Add(aF, aFExt);
       myHistory->AddModified(aF, aFExt);
     }
@@ -758,6 +881,9 @@ private: //! @name Private methods performing the operation
       }
     }
 
+    // Pieces that lie beyond the face they should continue
+    NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aMBeyond;
+
     if (aLFTrimmed.Extent() > 1)
     {
       // Chose the correct faces - the ones that contains edges with proper
@@ -832,6 +958,62 @@ private: //! @name Private methods performing the operation
           itLF.Next();
         }
       }
+
+      // A piece that holds no edge of the original face in its direction and
+      // does not overlap that face lies beyond it: across a line where the
+      // extended faces meet. A face beside the feature may have no such edge
+      // at all (a sphere: a seam and a pole), and extended faces may meet a
+      // second time (a sphere and a cylinder, a cone and a cylinder). Such a
+      // piece made a solid of its own, which was joined to the result: the
+      // whole ball for its half, with no warning. Overlap is judged by a
+      // point inside the original face lying on the piece, or a point inside
+      // the piece lying on the original face. Where either point is not
+      // found the piece is not decided: it stays, and the feature is removed
+      // as it always was.
+      if (aLFTrimmed.Extent() > 1)
+      {
+        const occ::handle<IntTools_Context>& aCtx = aGFTrim.Context();
+        gp_Pnt                               aPOri, aPSp;
+        gp_Pnt2d                             aP2d;
+        bool                                 hasPOri = false, isPOriAsked = false;
+        for (itLF.Initialize(aLFTrimmed); itLF.More(); itLF.Next())
+        {
+          const TopoDS_Face& aFSp = TopoDS::Face(itLF.Value());
+          if (aValidFaces.Contains(aFSp))
+          {
+            continue;
+          }
+          if (!isPOriAsked)
+          {
+            isPOriAsked = true;
+            hasPOri     = BOPTools_AlgoTools3D::PointInFace(theFOriginal, aPOri, aP2d, aCtx) == 0;
+          }
+          if (!hasPOri)
+          {
+            myIsUndecided = true;
+            break;
+          }
+          const double aTol = BRep_Tool::Tolerance(aFSp) + Precision::Confusion();
+          if (aCtx->IsValidPointForFace(aPOri, aFSp, aTol))
+          {
+            continue;
+          }
+          if (BOPTools_AlgoTools3D::PointInFace(aFSp, aPSp, aP2d, aCtx) != 0)
+          {
+            myIsUndecided = true;
+            continue;
+          }
+          if (aCtx->IsValidPointForFace(aPSp, theFOriginal, aTol))
+          {
+            continue;
+          }
+          aMBeyond.Add(aFSp);
+        }
+        if (aMBeyond.Extent() == aLFTrimmed.Extent())
+        {
+          aMBeyond.Clear();
+        }
+      }
     }
     else if (aLFTrimmed.IsEmpty())
     {
@@ -849,6 +1031,20 @@ private: //! @name Private methods performing the operation
       RemoveInternalWires(aLFTrimmed);
 
       myFaces.Add(theFOriginal, aLFTrimmed);
+
+      NCollection_List<TopoDS_Shape> aLFNarrowed;
+      for (NCollection_List<TopoDS_Shape>::Iterator itLFN(aLFTrimmed); itLFN.More(); itLFN.Next())
+      {
+        if (!aMBeyond.Contains(itLFN.Value()))
+        {
+          aLFNarrowed.Append(itLFN.Value());
+        }
+      }
+      myFacesNarrowed.Add(theFOriginal, aLFNarrowed);
+      if (!aMBeyond.IsEmpty())
+      {
+        myIsNarrowed = true;
+      }
     }
 
     // Update history after intersection of the extended face with bounds
@@ -887,6 +1083,11 @@ private: //! @name Fields
   bool myHasAdjacentFaces;                //!< Flag to show whether the adjacent faces have been found or not
   NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> mySolids;                //!< Solids participating in the feature removal
   NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher> myFaces;  //!< Reconstructed adjacent faces
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher> myFacesNarrowed; //!< The same without the pieces beyond
+  bool myIsNarrowed;                      //!< Flag to show whether myFacesNarrowed differs from myFaces
+  bool myIsUndecided;                     //!< Flag to show whether some piece of myFacesNarrowed could not be judged
+  bool myHasTipInReach;                   //!< Flag to show whether a cone's tip is within the extension
+  occ::handle<BRepTools_History> myHistoryNarrowed;        //!< History of myFacesNarrowed where it is not myHistory
   occ::handle<BRepTools_History> myHistory;                //!< History of the adjacent faces reconstruction
   // clang-format on
 };
@@ -974,6 +1175,34 @@ void BOPAlgo_RemoveFeatures::RemoveFeatures(const Message_ProgressRange& theRang
     // No need to fill the history for solids if the history is not
     // requested and the current feature is the last one.
     bool isSolidsHistoryNeeded = HasHistory() || (i < (aNbF - 1));
+
+    if (aFG.IsNarrowed())
+    {
+      // First without the pieces of the adjacent faces that lie beyond them,
+      // and with a cone run on up to its tip only. Pieces are judged by
+      // single points, so this attempt may leave out one that is needed;
+      // then it fails, nothing is changed by it, and the feature is removed
+      // as it always was. Its report is set aside: a failure here is no
+      // warning.
+      const occ::handle<Message_Report> aReport      = myReport;
+      const TopoDS_Shape                aShapeBefore = myShape;
+
+      myReport = new Message_Report();
+      RemoveFeature(aFG.Feature(),
+                    aFG.Solids(),
+                    aFG.FeatureFacesMap(),
+                    aFG.HasAdjacentFaces(),
+                    aFG.FacesNarrowed(),
+                    aFG.HistoryNarrowed(),
+                    isSolidsHistoryNeeded,
+                    Message_ProgressRange());
+      myReport = aReport;
+      if (!myShape.IsSame(aShapeBefore))
+      {
+        aPSLoop.Next();
+        continue;
+      }
+    }
 
     // Perform removal of the single feature
     RemoveFeature(aFG.Feature(),
