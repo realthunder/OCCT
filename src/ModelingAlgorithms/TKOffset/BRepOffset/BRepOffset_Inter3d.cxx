@@ -2357,6 +2357,14 @@ void BRepOffset_Inter3d::ContextIntByInt(
           }
           SetDone(NF, CF);
           BRepOffset_Tool::StartSectionsFarFrom(bEdge ? TopoDS_Shape(E) : aS, WCF, NF, LInt1, LInt2);
+          // (a section back along the face that stays is none the wall ends
+          // at: BRepOffset_SectionTie.pxx)
+          if (bEdge && BRepOffset_IsWatchingCutBack() && BRepOffset_IsRemovedCutInward()
+              && !BRepOffset_IsLedOnBack()
+              && BRepOffset_IsCutBackAlong(TopoDS::Edge(E), F, CF, LInt1, myTol))
+          {
+            BRepOffset_IsLedOnBack() = true;
+          }
           // A whole circle the arcs of other caps lie on too: each edge of
           // the cap its share of it.
           if (bEdge && LInt1.Extent() == 1 && !aShares.IsEmpty())

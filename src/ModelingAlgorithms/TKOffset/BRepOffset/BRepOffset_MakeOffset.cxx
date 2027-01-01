@@ -5691,6 +5691,10 @@ static thread_local bool theIsCapLedOnOff = false;
 //! Set while MakeThickSolid() makes the two of them.
 static thread_local bool theIsInLedOnPasses = false;
 
+//! Set while MakeThickSolid() watches an Intersection join for an offset cut
+//! back along its own face (BRepOffset_IsLedOnBack()).
+static thread_local bool theIsWatchingCutBack = false;
+
 //! Whether ToContext() left a tangent edge of a curved removed face without
 //! its tube, the neighbour's offset reaching the removed face led on.
 static thread_local bool theHasLedOnCapEdge = false;
@@ -6659,6 +6663,44 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
   if (theThickSolidDepth == 0 && !theIsOnAnalyticTwin && BRepOffset_FixLevel() >= 5)
   {
     aFreeze.reset(new FreezeScope(myInitialShape));
+  }
+  // From fix level 5, the Intersection join inward: no answer where an
+  // offset led on over an edge it shares smoothly with a removed face was
+  // cut back along its own face, by the removed face's surface carried on
+  // (BRepOffset_SectionTie.pxx). The Arc join has its tubes to go back to
+  // there; this join has nothing, and its answer was valid and wrong -- the
+  // boss on a plate with a round of 2 at its foot, the boss's side removed
+  // 0.5 inward: 1146.2603 where the wall led on is 1183.51. Upstream
+  // refuses it.
+  if (theThickSolidDepth == 0 && !theIsOnAnalyticTwin && !theIsWatchingCutBack && !myThickening
+      && !myOriginalFaces.IsEmpty() && myJoin == GeomAbs_Intersection && myOffset < 0.
+      && BRepOffset_FixLevel() >= 5)
+  {
+    struct WatchScope
+    {
+      WatchScope()
+      {
+        theIsWatchingCutBack     = true;
+        BRepOffset_IsLedOnBack() = false;
+      }
+
+      ~WatchScope()
+      {
+        theIsWatchingCutBack     = false;
+        BRepOffset_IsLedOnBack() = false;
+      }
+    } aWatchScope;
+
+    const BRepOffset_CutBackWatchScope aCutBackWatch(true);
+
+    MakeThickSolid(theRange);
+    if (myDone && BRepOffset_IsLedOnBack())
+    {
+      myDone  = false;
+      myError = BRepOffset_UnknownError;
+      myOffsetShape.Nullify();
+    }
+    return;
   }
   // With the Arc join an edge where a removed face runs on smoothly into a
   // face that stays is closed by a tube (ToContext) -- but not, inward,
