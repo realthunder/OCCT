@@ -5897,6 +5897,12 @@ void BRepOffset_Tool::ExtentFace(
           BRepOffset_Tool::Inter3D(EF, StopFace, LInt1, LInt2, Side, E, NullFace, NullFace);
         }
         StartSectionsFarFrom(E, EF, StopFace, LInt1, LInt2, false, true);
+        if (BRepOffset_IsWatchingCutBack() && BRepOffset_IsRemovedCutInward()
+            && !BRepOffset_IsLedOnBack()
+            && BRepOffset_IsCutBackAlong(E, EF, TopoDS::Face(FTB), LInt1, TolConf))
+        {
+          BRepOffset_IsLedOnBack() = true;
+        }
         // No intersection, it may happen for example for a chosen (non-offsetted) planar face and
         // its neighbour offsetted cylindrical face, if the offset is directed so that
         // the radius of the cylinder becomes smaller.

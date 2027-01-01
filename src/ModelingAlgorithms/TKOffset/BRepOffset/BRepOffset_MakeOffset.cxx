@@ -5682,6 +5682,274 @@ static thread_local bool theHasTangentCapEdge = false;
 //! at any other edge.
 static thread_local bool theIsCapTangentFlush = false;
 
+//! Set while a thick solid is made a second time with a tube round every
+//! tangent edge of a removed face (MakeThickSolid): the first time, with the
+//! neighbour's offset led on to a curved removed face where it reaches it,
+//! gave no sound solid that opens there.
+static thread_local bool theIsCapLedOnOff = false;
+
+//! Set while MakeThickSolid() makes the two of them.
+static thread_local bool theIsInLedOnPasses = false;
+
+//! Whether ToContext() left a tangent edge of a curved removed face without
+//! its tube, the neighbour's offset reaching the removed face led on.
+static thread_local bool theHasLedOnCapEdge = false;
+
+//! What IsReachedLedOn() found for an edge, for the attempts of one thick
+//! solid: each of them asks.
+static thread_local NCollection_DataMap<TopoDS_Shape, bool, TopTools_ShapeMapHasher>
+  theIsLedOnOfEdge;
+
+//! Whether the offset of the face <theNF>, led on along its own surface
+//! past its edge <theE>, reaches the removed faces: <theE> is an edge of a
+//! removed face that is no plane, tangent to theNF there. A cup's wall
+//! under a rounded rim, the top and the round removed: the wall's offset,
+//! led on upward, meets the round a little above, and the wall runs up to
+//! the opening -- as upstream makes it, and as "open here" is meant. A tube
+//! round the edge instead ends the wall at the edge, rounded off inside the
+//! part (1370.9177 for 1401.5211, a cylinder 10 by 20, its rim rounded 2,
+//! wall 1), and is the answer where the offset led on comes to no opening:
+//! beside a removed plane, which a fillet's offset never reaches, and where
+//! another face's offset is crossed first -- a fillet 2 between two planes
+//! removed, wall 1: the two walls led on meet each other and the hollow is
+//! closed.
+//! By geometry: from points of the edge the offset surface is walked along
+//! the direction across the edge, in steps of an eighth of the offset, up
+//! to 25 offsets far. A point is reached where it passes through a removed
+//! face. The walk ends without that where the surface ends, where its
+//! normal is lost, and where it comes nearer than the offset to the surface
+//! of another face that stays (a point of the edge nearer than that from
+//! the start, by the edge's end, is not asked). All points asked reach, or
+//! the edge has its tube.
+static bool IsReachedLedOn(
+  const TopoDS_Edge&                                                   theE,
+  const TopoDS_Face&                                                   theCF,
+  const TopoDS_Face&                                                   theNF,
+  const TopoDS_Shape&                                                  theFaceComp,
+  const NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>& theRemoved,
+  const double                                                         theOffset,
+  const double                                                         theTol)
+{
+  if (BRepAdaptor_Surface(theCF, false).GetType() == GeomAbs_Plane || BRep_Tool::Degenerated(theE))
+  {
+    return false;
+  }
+  // the edge as the neighbour holds it: the face lies to its left
+  const TopoDS_Face aFwdNF = TopoDS::Face(theNF.Oriented(TopAbs_FORWARD));
+  TopoDS_Edge       anE;
+  int               aNbE = 0;
+  for (TopExp_Explorer anExp(aFwdNF, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    if (anExp.Current().IsSame(theE))
+    {
+      anE = TopoDS::Edge(anExp.Current());
+      ++aNbE;
+    }
+  }
+  if (aNbE != 1)
+  {
+    return false;
+  }
+  double                          aF = 0., aL = 0.;
+  const occ::handle<Geom2d_Curve> aPC = BRep_Tool::CurveOnSurface(anE, aFwdNF, aF, aL);
+  if (aPC.IsNull())
+  {
+    return false;
+  }
+  const BRepAdaptor_Surface aS(theNF, false);
+  const double              aSide  = theNF.Orientation() == TopAbs_REVERSED ? -1. : 1.;
+  const double              anOff  = std::abs(theOffset);
+  const double              aSlack = std::max(10. * theTol, 1.e-6);
+  // a point of the offset surface
+  auto aPointAt = [&](const gp_Pnt2d& theUV, gp_Pnt& theP) {
+    gp_Pnt aP;
+    gp_Vec aDU, aDV;
+    aS.D1(theUV.X(), theUV.Y(), aP, aDU, aDV);
+    gp_Vec aN = aDU.Crossed(aDV);
+    if (aN.Magnitude() < 1.e-12)
+    {
+      return false;
+    }
+    aN.Normalize();
+    theP = aP.Translated(aN * (theOffset * aSide));
+    return true;
+  };
+
+  // the other faces that stay, and the removed ones
+  struct Other
+  {
+    TopoDS_Face                Face;
+    Bnd_Box                    Box;
+    GeomAPI_ProjectPointOnSurf Proj;
+    bool                       IsInit   = false;
+    bool                       IsBeside = false;
+  };
+
+  std::vector<std::unique_ptr<Other>> aKept, aRemoved;
+  // a face beside a removed one may be led on to it too, and is asked for
+  // its whole surface, however far its own edge is; any other where the
+  // point is within two offsets of its box
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aRimE;
+  for (int i = 1; i <= theRemoved.Extent(); ++i)
+  {
+    for (TopExp_Explorer anExp(theRemoved(i), TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      aRimE.Add(anExp.Current());
+    }
+  }
+  for (TopExp_Explorer anExp(theFaceComp, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Face& aFace = TopoDS::Face(anExp.Current());
+    if (aFace.IsSame(theNF))
+    {
+      continue;
+    }
+    if (theRemoved.Contains(aFace))
+    {
+      continue;
+    }
+    std::unique_ptr<Other> anO(new Other);
+    anO->Face = aFace;
+    BRepBndLib::Add(aFace, anO->Box);
+    anO->Box.Enlarge(2. * anOff);
+    for (TopExp_Explorer anExpE(aFace, TopAbs_EDGE); anExpE.More() && !anO->IsBeside; anExpE.Next())
+    {
+      anO->IsBeside = aRimE.Contains(anExpE.Current());
+    }
+    aKept.push_back(std::move(anO));
+  }
+  for (int i = 1; i <= theRemoved.Extent(); ++i)
+  {
+    std::unique_ptr<Other> anO(new Other);
+    anO->Face = TopoDS::Face(theRemoved(i));
+    BRepBndLib::Add(anO->Face, anO->Box);
+    anO->Box.Enlarge(anOff / 4. + aSlack);
+    aRemoved.push_back(std::move(anO));
+  }
+  occ::handle<IntTools_Context> aCtx = new IntTools_Context;
+  // nearer than the offset to the surface of another face that stays
+  auto anIsBlocked = [&](const gp_Pnt& theP) {
+    for (std::unique_ptr<Other>& anO : aKept)
+    {
+      if (!anO->IsBeside && anO->Box.IsOut(theP))
+      {
+        continue;
+      }
+      if (!anO->IsInit)
+      {
+        anO->Proj.Init(theP, BRep_Tool::Surface(anO->Face));
+        anO->IsInit = true;
+      }
+      else
+      {
+        anO->Proj.Perform(theP);
+      }
+      if (anO->Proj.IsDone() && anO->Proj.NbPoints() > 0
+          && anO->Proj.LowerDistance() < anOff - aSlack)
+      {
+        return true;
+      }
+    }
+    return false;
+  };
+  // through a removed face: on the far side of it from where the walk began
+  const double aStep       = anOff / 8.;
+  auto         anIsThrough = [&](const gp_Pnt& theP) {
+    for (std::unique_ptr<Other>& anO : aRemoved)
+    {
+      if (anO->Box.IsOut(theP))
+      {
+        continue;
+      }
+      GeomAPI_ProjectPointOnSurf& aProj = aCtx->ProjPS(anO->Face);
+      aProj.Perform(theP);
+      if (!aProj.IsDone() || aProj.NbPoints() == 0 || aProj.LowerDistance() > 2. * aStep)
+      {
+        continue;
+      }
+      double aU = 0., aV = 0.;
+      aProj.LowerDistanceParameters(aU, aV);
+      if (!aCtx->IsPointInFace(anO->Face, gp_Pnt2d(aU, aV)))
+      {
+        continue;
+      }
+      gp_Pnt aFoot;
+      gp_Vec aDU, aDV;
+      aCtx->SurfaceAdaptor(anO->Face).D1(aU, aV, aFoot, aDU, aDV);
+      gp_Vec aN = aDU.Crossed(aDV);
+      if (anO->Face.Orientation() == TopAbs_REVERSED)
+      {
+        aN.Reverse();
+      }
+      // inward the walk begins inside the part, outward outside it
+      if (gp_Vec(aFoot, theP).Dot(aN) * theOffset <= 0.)
+      {
+        return true;
+      }
+    }
+    return false;
+  };
+  const int aNbAsked = 5, aNbSteps = 200;
+  int       aNbReached = 0;
+  for (int i = 1; i <= aNbAsked; ++i)
+  {
+    const double aT = aF + (aL - aF) * i / (aNbAsked + 1.);
+    gp_Pnt2d     aUV0;
+    gp_Vec2d     aT2;
+    aPC->D1(aT, aUV0, aT2);
+    if (anE.Orientation() == TopAbs_REVERSED)
+    {
+      aT2.Reverse();
+    }
+    // across the edge, away from the face: to the right of the edge
+    gp_Vec2d aD(aT2.Y(), -aT2.X());
+    gp_Pnt   aP0;
+    gp_Vec   aDU, aDV;
+    aS.D1(aUV0.X(), aUV0.Y(), aP0, aDU, aDV);
+    const double aSpeed = (aDU * aD.X() + aDV * aD.Y()).Magnitude();
+    if (aSpeed < 1.e-12)
+    {
+      return false;
+    }
+    aD /= aSpeed;
+    gp_Pnt aP;
+    if (!aPointAt(aUV0, aP))
+    {
+      return false;
+    }
+    if (anIsBlocked(aP))
+    {
+      continue;
+    }
+    bool isReached = false;
+    for (int k = 1; k <= aNbSteps && !isReached; ++k)
+    {
+      const gp_Pnt2d aUV = aUV0.Translated(aD * (aStep * k));
+      if ((!aS.IsUPeriodic() && (aUV.X() < aS.FirstUParameter() || aUV.X() > aS.LastUParameter()))
+          || (!aS.IsVPeriodic()
+              && (aUV.Y() < aS.FirstVParameter() || aUV.Y() > aS.LastVParameter()))
+          || !aPointAt(aUV, aP))
+      {
+        return false;
+      }
+      if (anIsThrough(aP))
+      {
+        isReached = true;
+      }
+      else if (anIsBlocked(aP))
+      {
+        return false;
+      }
+    }
+    if (!isReached)
+    {
+      return false;
+    }
+    ++aNbReached;
+  }
+  return aNbReached > 0;
+}
+
 //! Set for a thick solid asked again after an answer that is not valid
 //! (MakeThickSolid): the tubes and spheres round the edges and vertices of
 //! a removed face's neighbours that are not on the removed face are cut by
@@ -6391,6 +6659,81 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
   if (theThickSolidDepth == 0 && !theIsOnAnalyticTwin && BRepOffset_FixLevel() >= 5)
   {
     aFreeze.reset(new FreezeScope(myInitialShape));
+  }
+  // With the Arc join an edge where a removed face runs on smoothly into a
+  // face that stays is closed by a tube (ToContext) -- but not, inward,
+  // where the removed faces are curved there and the neighbours' offsets,
+  // led on, reach them at every such edge (IsReachedLedOn): there the wall
+  // runs up to the opening, as upstream makes it. Made so first; where that
+  // gives no sound solid that opens through the removed faces, once more
+  // with the tubes, as before -- what had an answer keeps one. At every fix
+  // level: a document made on upstream had the wall led on.
+  if (theThickSolidDepth == 0 && !theIsOnAnalyticTwin && !theIsInLedOnPasses && !myThickening
+      && !myOriginalFaces.IsEmpty() && myJoin == GeomAbs_Arc)
+  {
+    const TopoDS_Shape                                                  aShape   = myInitialShape;
+    const NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aRemoved = myOriginalFaces;
+    const NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher> aFaceOffsets =
+      myFaceOffset;
+    const double anOffset               = myOffset;
+    const double aTol                   = myTol;
+    const bool   isInter                = myInter;
+    const bool   isLinearizationAllowed = myIsLinearizationAllowed;
+
+    struct LedOnScope
+    {
+      LedOnScope()
+      {
+        theIsInLedOnPasses = true;
+        theIsCapLedOnOff   = false;
+        theHasLedOnCapEdge = false;
+        theIsLedOnOfEdge.Clear();
+        BRepOffset_IsLedOnBack() = false;
+      }
+
+      ~LedOnScope()
+      {
+        theIsInLedOnPasses = false;
+        theIsCapLedOnOff   = false;
+        theHasLedOnCapEdge = false;
+        theIsLedOnOfEdge.Clear();
+        BRepOffset_IsLedOnBack() = false;
+      }
+    } aLedOnScope;
+
+    MakeThickSolid(theRange);
+    // (not where an offset led on was cut back along its own face, by a
+    // removed face's surface carried on: BRepOffset_SectionTie.pxx)
+    if (!theHasLedOnCapEdge
+        || (!BRepOffset_IsLedOnBack() && myDone && IsSoundSolid(myOffsetShape)
+            && !OpensNowhere(myOffsetShape, aRemoved)))
+    {
+      return;
+    }
+    theIsCapLedOnOff = true;
+    Initialize(aShape,
+               anOffset,
+               aTol,
+               myMode,
+               isInter,
+               mySelfInter,
+               GeomAbs_Arc,
+               myThickening,
+               myRemoveIntEdges);
+    AllowLinearization(isLinearizationAllowed);
+    for (int i = 1; i <= aRemoved.Extent(); ++i)
+    {
+      AddFace(TopoDS::Face(aRemoved(i)));
+    }
+    for (NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher>::Iterator anIt(
+           aFaceOffsets);
+         anIt.More();
+         anIt.Next())
+    {
+      SetOffsetOnFace(TopoDS::Face(anIt.Key()), anIt.Value());
+    }
+    MakeThickSolid(Message_ProgressRange());
+    return;
   }
   if (theThickSolidDepth != 0 || theIsOnAnalyticTwin || myThickening || myOriginalFaces.IsEmpty())
   {
@@ -11373,6 +11716,9 @@ void BRepOffset_MakeOffset::ToContext(
   // neighbour nor the tubes at the edge's ends are stretched to the cap.
   NCollection_IndexedDataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher> aTangentE;
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>                           aTangentV;
+  // (whether this piece has an offset led on: its faces carried on are
+  // watched for a cut back along themselves, BRepOffset_SectionTie.pxx)
+  bool isLedOnHere = false;
   if (myJoin == GeomAbs_Arc && !theIsCapTangentFlush)
   {
     // Tangent as the analysis takes it, as TreatTangentCaps does for the
@@ -11385,6 +11731,60 @@ void BRepOffset_MakeOffset::ToContext(
     // surface 57 thicknesses on, if at all.
     const double aSinTol  = std::abs(std::sin(analyseTolAngle(myTol, myOffset)));
     const double aSinWide = std::max(aSinTol, std::sin(THE_CAP_TANGENT_ANGLE));
+    // Whether the offsets of the faces beside the removed ones, led on,
+    // reach them at every tangent edge (IsReachedLedOn): then none has a
+    // tube. All of them or none -- the rim of the opening made one way --
+    // and inward only: a wall inside the part runs up to the opening;
+    // outward a tube is a sound answer and stays. A box 20 x 14 x 10, one
+    // upright edge rounded 5 and the round removed: the two walls reach the
+    // round while they are thinner than 0.293 of its radius (1021.9701 at
+    // wall 1, as upstream; the tubes gave 1001.3024) and meet each other
+    // first from there on, where the round keeps its tubes -- the form of
+    // the rim changes between a wall of 1.46 and one of 1.47.
+    bool isAllLedOn = false;
+    if (theIsInLedOnPasses && !theIsCapLedOnOff && myOffset < 0.)
+    {
+      int aNbTangent = 0;
+      isAllLedOn     = true;
+      for (j = 1; j <= myFaces.Extent() && isAllLedOn; j++)
+      {
+        const TopoDS_Face& CF = TopoDS::Face(myFaces(j));
+        for (exp.Init(CF, TopAbs_EDGE); exp.More() && isAllLedOn; exp.Next())
+        {
+          const TopoDS_Edge& E = TopoDS::Edge(exp.Current());
+          if (!myAnalyse.HasAncestor(E) || myAnalyse.Ancestors(E).Extent() != 1
+              || !MapSF.IsBound(myAnalyse.Ancestors(E).First()))
+          {
+            continue;
+          }
+          const TopoDS_Face& aNF = TopoDS::Face(myAnalyse.Ancestors(E).First());
+          if (ChFi3d::DefineConnectType(E, CF, aNF, theIsCapTangentWide ? aSinWide : aSinTol, false)
+              != ChFiDS_Tangential)
+          {
+            continue;
+          }
+          ++aNbTangent;
+          const bool* anIsLedOn = theIsLedOnOfEdge.Seek(E);
+          if (!anIsLedOn)
+          {
+            bool isLedOn = false;
+            try
+            {
+              isLedOn = IsReachedLedOn(E, CF, aNF, myFaceComp, myFaces, myOffset, myTol);
+            }
+            catch (Standard_Failure const&)
+            {
+              isLedOn = false;
+            }
+            theIsLedOnOfEdge.Bind(E, isLedOn);
+            anIsLedOn = theIsLedOnOfEdge.Seek(E);
+          }
+          isAllLedOn = *anIsLedOn;
+        }
+      }
+      isAllLedOn = isAllLedOn && aNbTangent > 0;
+      isLedOnHere = isAllLedOn;
+    }
     for (j = 1; j <= myFaces.Extent(); j++)
     {
       const TopoDS_Face& CF = TopoDS::Face(myFaces(j));
@@ -11400,6 +11800,13 @@ void BRepOffset_MakeOffset::ToContext(
         if (ChFi3d::DefineConnectType(E, CF, aNF, theIsCapTangentWide ? aSinWide : aSinTol, false)
             == ChFiDS_Tangential)
         {
+          // No tube where the neighbours' offsets, led on, reach the
+          // removed faces: they are carried on to them as at any other edge.
+          if (isAllLedOn)
+          {
+            theHasLedOnCapEdge = true;
+            continue;
+          }
           aTangentE.Add(E, CF);
           theHasTangentCapEdge = true;
           for (TopoDS_Iterator anItV(E); anItV.More(); anItV.Next())
@@ -11479,6 +11886,7 @@ void BRepOffset_MakeOffset::ToContext(
       // (inward a tie of two sections goes to the removed face itself:
       // BRepOffset_SectionTie.pxx)
       BRepOffset_RemovedCutInwardScope anInwardScope(myOffset < 0.);
+      BRepOffset_CutBackWatchScope     aWatchScope(isLedOnHere);
       BRepOffset_Tool::ExtentFace(F, Created, MEF, Side, myTol, NF, &aSteps, &aStepSides);
     }
     // A section's end at a step is marked as such -- the step is the

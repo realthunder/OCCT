@@ -14,7 +14,18 @@
 #ifndef BRepOffset_SectionTie_HeaderFile
 #define BRepOffset_SectionTie_HeaderFile
 
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <BRep_Tool.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
+#include <Geom_Curve.hxx>
+#include <Geom_Surface.hxx>
+#include <NCollection_List.hxx>
+#include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
+#include <gp_Pnt.hxx>
+#include <gp_Vec.hxx>
+
+#include <algorithm>
 
 //! The removed face a section is made on, while it is cut by the offset of
 //! a face beside it and the offset is inward; null otherwise. Of two blocks
@@ -54,6 +65,112 @@ struct BRepOffset_RemovedCutInwardScope
 
   ~BRepOffset_RemovedCutInwardScope() { BRepOffset_IsRemovedCutInward() = false; }
 };
+
+//! Set where, inward, an offset face led on over an edge it shares smoothly
+//! with a removed face is cut by that face's surface carried on and not by
+//! the face itself: back along the face that stays. A boss on a plate with a
+//! round at its foot, the boss's side removed: the round's offset cuts the
+//! side's cylinder twice, below the edge -- inside the round's own wall --
+//! and as far above it, on the removed side, where the wall led on ends;
+//! only the first is found where the offset is not carried on far enough,
+//! and the wall was cut off inside the boss, valid, 1146.2603 where the
+//! tubes give 1172.0148 and the wall led on 1183.51.
+//! BRepOffset_MakeOffset::MakeThickSolid() then makes the answer with the
+//! tubes.
+inline bool& BRepOffset_IsLedOnBack()
+{
+  static thread_local bool anIs = false;
+  return anIs;
+}
+
+//! Whether BRepOffset_IsLedOnBack() is asked for at all: the test costs two
+//! projections an edge, and a plain box paid 4 % for it. Set by
+//! BRepOffset_MakeOffset for the piece of a part that has an offset led on.
+inline bool& BRepOffset_IsWatchingCutBack()
+{
+  static thread_local bool anIs = false;
+  return anIs;
+}
+
+//! Sets BRepOffset_IsWatchingCutBack() for a scope, or leaves it as it is.
+struct BRepOffset_CutBackWatchScope
+{
+  explicit BRepOffset_CutBackWatchScope(const bool theIsOn)
+      : myWas(BRepOffset_IsWatchingCutBack())
+  {
+    if (theIsOn)
+    {
+      BRepOffset_IsWatchingCutBack() = true;
+    }
+  }
+
+  ~BRepOffset_CutBackWatchScope() { BRepOffset_IsWatchingCutBack() = myWas; }
+
+private:
+  bool myWas;
+};
+
+//! Whether the sections of an offset face with a removed face's surface,
+//! made for the edge theE the two faces share, lie off the removed face
+//! theRemoved itself while the face that stays, theKept, runs smoothly into
+//! it at the edge: the offset was cut back along its own face
+//! (BRepOffset_IsLedOnBack()). At an edge where the faces stand at an angle
+//! a section off the removed face is as it should be.
+static inline bool BRepOffset_IsCutBackAlong(const TopoDS_Edge&                    theE,
+                                             const TopoDS_Face&                    theKept,
+                                             const TopoDS_Face&                    theRemoved,
+                                             const NCollection_List<TopoDS_Shape>& theSections,
+                                             const double                          theTol)
+{
+  if (theSections.IsEmpty() || BRep_Tool::Degenerated(theE))
+  {
+    return false;
+  }
+  // smoothly: the two surfaces' normals at the middle of the edge
+  double                        aF = 0., aL = 0.;
+  const occ::handle<Geom_Curve> aC = BRep_Tool::Curve(theE, aF, aL);
+  if (aC.IsNull())
+  {
+    return false;
+  }
+  const gp_Pnt aP = aC->Value((aF + aL) / 2.);
+  gp_Vec       aN[2];
+  for (int i = 0; i < 2; ++i)
+  {
+    const occ::handle<Geom_Surface> aS = BRep_Tool::Surface(i == 0 ? theKept : theRemoved);
+    GeomAPI_ProjectPointOnSurf      aProj(aP, aS);
+    if (!aProj.IsDone() || aProj.NbPoints() == 0)
+    {
+      return false;
+    }
+    double aU = 0., aV = 0.;
+    aProj.LowerDistanceParameters(aU, aV);
+    gp_Pnt aFoot;
+    gp_Vec aDU, aDV;
+    aS->D1(aU, aV, aFoot, aDU, aDV);
+    aN[i] = aDU.Crossed(aDV);
+    if (aN[i].Magnitude() < 1.e-12)
+    {
+      return false;
+    }
+    aN[i].Normalize();
+  }
+  if (aN[0].Crossed(aN[1]).Magnitude() > 0.1)
+  {
+    return false;
+  }
+  // off the removed face: no section comes to it
+  const double aNear = std::max(100. * theTol, 1.e-5);
+  for (NCollection_List<TopoDS_Shape>::Iterator anIt(theSections); anIt.More(); anIt.Next())
+  {
+    BRepExtrema_DistShapeShape aDSS(anIt.Value(), theRemoved);
+    if (!aDSS.IsDone() || aDSS.NbSolution() == 0 || aDSS.Value() < aNear)
+    {
+      return false;
+    }
+  }
+  return true;
+}
 
 //! Sets the tie's face for a scope.
 struct BRepOffset_SectionTieScope
