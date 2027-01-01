@@ -121,6 +121,8 @@
 #include <Geom_BSplineCurve.hxx>
 #include <Geom2d_BSplineCurve.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
+#include <GeomLib_IsPlanarSurface.hxx>
+#include <Geom_Plane.hxx>
 #include <GeomAdaptor_Surface.hxx>
 #include <GeomAPI_Interpolate.hxx>
 #include <Geom2dAPI_Interpolate.hxx>
@@ -2753,6 +2755,56 @@ bool HasCoveredEdge(const TopoDS_Shape& theResult, const double theTolIn)
   return false;
 }
 
+// Chamfers between planes cut the part by planes: every face they make is
+// flat. Whether <theResult> has a face that is not flat within <theTol>, on
+// a surface no face of <theShape> lies on and of a kind none of them has,
+// with <theVertex> within <theReach> of its box: the patch of a corner set
+// back there.
+bool HasPatchAt(const TopoDS_Shape&  theResult,
+                const TopoDS_Shape&  theShape,
+                const TopoDS_Vertex& theVertex,
+                const double         theReach,
+                const double         theTol)
+{
+  const auto SurfaceOf = [](const TopoDS_Shape& theF) {
+    TopLoc_Location           aLoc;
+    occ::handle<Geom_Surface> aS = BRep_Tool::Surface(TopoDS::Face(theF), aLoc);
+    while (!aS.IsNull() && aS->IsKind(STANDARD_TYPE(Geom_RectangularTrimmedSurface)))
+    {
+      aS = occ::down_cast<Geom_RectangularTrimmedSurface>(aS)->BasisSurface();
+    }
+    return aS;
+  };
+  NCollection_Map<occ::handle<Standard_Transient>> anInput, aKinds;
+  for (TopExp_Explorer anExp(theShape, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    const occ::handle<Geom_Surface> aS = SurfaceOf(anExp.Current());
+    if (!aS.IsNull())
+    {
+      anInput.Add(aS);
+      aKinds.Add(aS->DynamicType());
+    }
+  }
+  const gp_Pnt aP = BRep_Tool::Pnt(theVertex);
+  for (TopExp_Explorer anExp(theResult, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    const occ::handle<Geom_Surface> aS = SurfaceOf(anExp.Current());
+    if (aS.IsNull() || aS->IsKind(STANDARD_TYPE(Geom_Plane)) || anInput.Contains(aS)
+        || aKinds.Contains(aS->DynamicType()))
+    {
+      continue;
+    }
+    Bnd_Box aBox;
+    BRepBndLib::Add(anExp.Current(), aBox, false);
+    aBox.Enlarge(theReach);
+    if (!aBox.IsOut(aP) && !GeomLib_IsPlanarSurface(aS, theTol).IsPlanar())
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Whether every chamfer of <theStripes> is in <theResult>, as AreFilletsMade
 // for the fillets -- and all along: at a quarter, a half and three quarters
 // of what the corners set back leave of each stripe, the edge's point lies
@@ -3320,6 +3372,72 @@ void ChFi3d_Builder::ComputeSetbackFallback()
     }
   };
 
+  // A corner set back is closed by a patch. Between planes the chamfer asked
+  // for has none: where every edge of a vertex of planes is chamfered (three
+  // or more) its corner is flat, and where one chamfer alone ends at such a
+  // vertex it has no corner there. A patch at either is valid and not the
+  // chamfer asked for: an octahedron with its twelve edges chamfered 1 came
+  // out with 1243.68 for 1257.69, a patch at each corner; a block's edge
+  // chamfered 5 through the vertex of a hole's rim, the block turned off the
+  // axes, with 45.6 too much, a patch over half the edge from its end. (Two
+  // chamfers of four edges, or of three, keep their patch: the answer there
+  // since the chamfers' fallback, within half a cube of the size of the two
+  // alone put together.) From fix level 4; below it the patch is the answer
+  // a document has.
+  auto hasPatchWhereNoneIs = [&](const double theReach) {
+    if (ChFi3d_FixLevel() < 4)
+    {
+      return false;
+    }
+    for (NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>::Iterator itV(aVertices);
+         itV.More();
+         itV.Next())
+    {
+      const TopoDS_Vertex& aV = TopoDS::Vertex(itV.Value());
+      if (!myVEMap.Contains(aV))
+      {
+        continue;
+      }
+      // the edges at the vertex, their faces all planes
+      NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> anEdges;
+      bool                                                   isFlat = true;
+      for (NCollection_List<TopoDS_Shape>::Iterator itE(myVEMap(aV)); itE.More() && isFlat;
+           itE.Next())
+      {
+        const TopoDS_Edge& anE = TopoDS::Edge(itE.Value());
+        if (BRep_Tool::Degenerated(anE) || !anEdges.Add(anE))
+        {
+          continue;
+        }
+        isFlat = myEFMap.Contains(anE);
+        for (NCollection_List<TopoDS_Shape>::Iterator itF(myEFMap(anE)); itF.More() && isFlat;
+             itF.Next())
+        {
+          isFlat = BRepAdaptor_Surface(TopoDS::Face(itF.Value()), false).GetType() == GeomAbs_Plane;
+        }
+      }
+      // the chamfers that end there; a fillet among them, and the corner is
+      // another matter
+      int aNbChamfers = 0;
+      for (int i = 1; i <= anEnds.Length() && isFlat; i++)
+      {
+        const SetbackEnd& anEnd = anEnds.Value(i);
+        if (!(anEnd.IsFirst ? anEnd.Spine->FirstVertex() : anEnd.Spine->LastVertex()).IsSame(aV))
+        {
+          continue;
+        }
+        isFlat = occ::down_cast<ChFiDS_FilSpine>(anEnd.Spine).IsNull();
+        aNbChamfers++;
+      }
+      if (isFlat && (aNbChamfers == 1 || (aNbChamfers >= 3 && aNbChamfers == anEdges.Extent()))
+          && HasPatchAt(myShapeResult, myShape, aV, theReach, 10. * tolapp3d))
+      {
+        return true;
+      }
+    }
+    return false;
+  };
+
   // where the stripes meet, then 1, 1.5, 2... times the radius; a step that
   // fails at a vertex not set back yet is taken again with that one set back
   // too, as a corner set back can move the failure to the next
@@ -3343,6 +3461,7 @@ void ChFi3d_Builder::ComputeSetbackFallback()
           && AreFilletsMade(myListStripe, myEFMap, myShapeResult)
           && AreChamfersMade(myListStripe, myEFMap, myShapeResult, myShape)
           && !(hasChamferEnd() && HasCoveredEdge(myShapeResult, aMaxVertexTolIn))
+          && !(hasChamferEnd() && hasPatchWhereNoneIs((std::max(aStep, 1.) + 2.) * aRadiusMax()))
           && !HasFoldNear(myShapeResult,
                           myShape,
                           aVertices,
