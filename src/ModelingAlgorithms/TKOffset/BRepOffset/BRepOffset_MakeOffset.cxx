@@ -116,6 +116,7 @@
 #include <GeomLib.hxx>
 #include <GeomLib_IsPlanarSurface.hxx>
 #include <gp_Cone.hxx>
+#include <gp_Lin.hxx>
 #include <gp_Pnt.hxx>
 #include <GProp_GProps.hxx>
 #include <IntTools_FClass2d.hxx>
@@ -1389,6 +1390,40 @@ struct EdgeAcrossTurnedFace
 //! at the same address.
 static thread_local std::vector<EdgeAcrossTurnedFace> theEdgesAcrossTurnedFaces;
 
+namespace
+{
+//! The line a round shrank to under the offset, its axis, where its two long
+//! edges got no one image for being of different length: a round that mitres
+//! with the rounds beside it (isMitredVanishedRound).
+struct ShrunkRoundLine
+{
+  const BRepOffset_MakeOffset* myOwner;
+  gp_Lin                       myLine;
+};
+} // namespace
+
+//! Those lines of the computations of this thread, from MakeOffsetFaces() to
+//! MakeShells(). Each computation takes its own away as it begins with its
+//! faces and as it leaves MakeOffsetShape().
+static thread_local std::vector<ShrunkRoundLine> theShrunkRoundLines;
+
+//! How many times the faces of an answer of this thread were sewn along such
+//! lines (sewAlongShrunkRounds): MakeOffsetShape() looks at an answer made
+//! so once more before it gives it.
+static thread_local int theNbSewnAlongShrunkRounds = 0;
+
+//! Takes away the lines of shrunk rounds that theOwner noted.
+static void forgetShrunkRoundLines(const BRepOffset_MakeOffset* theOwner)
+{
+  for (std::vector<ShrunkRoundLine>::iterator anIt = theShrunkRoundLines.begin();
+       anIt != theShrunkRoundLines.end();)
+  {
+    anIt = anIt->myOwner == theOwner ? theShrunkRoundLines.erase(anIt) : anIt + 1;
+  }
+}
+
+static bool IsSoundSolid(const TopoDS_Shape& theShape);
+
 //! Takes away the edges across turned faces that theOwner noted.
 static void forgetEdgesAcrossTurnedFaces(const BRepOffset_MakeOffset* theOwner)
 {
@@ -1825,7 +1860,11 @@ void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRang
   {
     const BRepOffset_MakeOffset* myOwner;
 
-    ~TurnedEdgesScope() { forgetEdgesAcrossTurnedFaces(myOwner); }
+    ~TurnedEdgesScope()
+    {
+      forgetEdgesAcrossTurnedFaces(myOwner);
+      forgetShrunkRoundLines(myOwner);
+    }
   } aTurnedEdgesScope{this};
 
   // An answer that is done has a shape. Where nothing was made -- the last
@@ -1847,6 +1886,26 @@ void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRang
       }
     }
   } aNoShapeNet{*this};
+
+  // An answer whose faces were sewn along the line of a shrunk round
+  // (MakeShells) is given only where it is a sound solid: valid, and passing
+  // through itself nowhere. Otherwise there is none, as before the sewing.
+  struct SewnAnswerNet
+  {
+    BRepOffset_MakeOffset& myMO;
+    const int              myNbSewnBefore;
+
+    ~SewnAnswerNet()
+    {
+      if (theNbSewnAlongShrunkRounds != myNbSewnBefore && myMO.myDone
+          && !myMO.myOffsetShape.IsNull() && !IsSoundSolid(myMO.myOffsetShape))
+      {
+        myMO.myDone  = false;
+        myMO.myError = BRepOffset_UnknownError;
+        myMO.myOffsetShape.Nullify();
+      }
+    }
+  } aSewnAnswerNet{*this, theNbSewnAlongShrunkRounds};
   const bool isNetOn = theThickSolidDepth == 0 && !myThickening;
   // An offset that came back inside out is made once more with the loops'
   // wires taken by the way their edges run (BRepAlgo_LoopByOrientation), as a
@@ -8960,6 +9019,248 @@ static bool longEdgesOfVanishedFace(const TopoDS_Face&        theF,
 
 //=================================================================================================
 
+// Whether theF is a round -- a face of a cylinder -- that theOffset shrinks
+// to a line, its axis, and that mitres with the rounds beside it: two
+// straight edges along the axis of different length, the longer one the
+// flat's that runs on past the rounds at either end. Those two get no one
+// image (longEdgesOfVanishedFace: they do not run alike), the offset of the
+// flat on either side keeps its own edge along theLine, and the two edges
+// are made one where the shells are (sewAlongShrunkRounds). Not where
+// another edge of the face is one a tube is built round: see
+// longEdgesOfVanishedFace.
+static bool isMitredVanishedRound(const TopoDS_Face&        theF,
+                                  const double              theOffset,
+                                  const BRepOffset_Analyse& theAnalyse,
+                                  gp_Lin&                   theLine)
+{
+  const BRepAdaptor_Surface aBAS(theF, false);
+  if (aBAS.GetType() != GeomAbs_Cylinder)
+  {
+    return false;
+  }
+  occ::handle<Geom_Surface> aS = BRep_Tool::Surface(theF);
+  if (occ::handle<Geom_RectangularTrimmedSurface> aRT =
+        occ::down_cast<Geom_RectangularTrimmedSurface>(aS))
+  {
+    aS = aRT->BasisSurface();
+  }
+  BRepOffset_Status aStatus = BRepOffset_Good;
+  BRepOffset::Surface(aS, theF.Orientation() == TopAbs_REVERSED ? -theOffset : theOffset, aStatus);
+  if (aStatus != BRepOffset_Degenerated)
+  {
+    return false;
+  }
+  theLine                                 = gp_Lin(aBAS.Cylinder().Axis());
+  const ChFiDS_TypeOfConcavity aTubeType  = theOffset > 0. ? ChFiDS_Convex : ChFiDS_Concave;
+  int                          aNbLong    = 0;
+  double                       aLength[2] = {0., 0.};
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aSeen;
+  for (TopExp_Explorer anExp(theF, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Edge& anE = TopoDS::Edge(anExp.Current());
+    if (!aSeen.Add(anE) || BRep_Tool::Degenerated(anE))
+    {
+      continue;
+    }
+    if (BRepTools::IsReallyClosed(anE, theF))
+    {
+      return false;
+    }
+    const BRepAdaptor_Curve aBAC(anE);
+    if (aBAC.GetType() == GeomAbs_Line
+        && aBAC.Line().Direction().IsParallel(theLine.Direction(), Precision::Angular()))
+    {
+      if (aNbLong < 2)
+      {
+        aLength[aNbLong] = aBAC.LastParameter() - aBAC.FirstParameter();
+      }
+      ++aNbLong;
+      continue;
+    }
+    const NCollection_List<BRepOffset_Interval>& aType = theAnalyse.Type(anE);
+    if (aType.IsEmpty() || aType.First().Type() == aTubeType)
+    {
+      return false;
+    }
+  }
+  return aNbLong == 2 && std::abs(aLength[0] - aLength[1]) > Precision::Confusion();
+}
+
+// The offsets of the two flats beside a round that shrank to a line and
+// mitres with the next (isMitredVanishedRound) each keep their own edge along
+// that line: the faces are all there and right, and the shell is open along
+// it. Where edges of theFaces held by one face alone lie on such lines of
+// theOwner, the faces are sewn, with a tolerance twice the largest of those
+// edges and their vertices and no wider: the two edges on a line become one.
+// Nothing else is taken. A face the sewing made again must touch one of
+// those edges; none of them may be left with one face; and the other edges
+// with one face -- the edges of theShape itself apart, the rim of an opening
+// that the part's own faces come to later -- must be the same edges after
+// as before (the offset of a face that its neighbours' offsets have passed
+// lies loose among theFaces until the shells are chosen). Otherwise theFaces
+// stay as they are and the answer is refused as it was. theImage is told
+// what the faces and edges became.
+static void sewAlongShrunkRounds(const BRepOffset_MakeOffset*    theOwner,
+                                 const TopoDS_Shape&             theShape,
+                                 NCollection_List<TopoDS_Shape>& theFaces,
+                                 BRepAlgo_Image&                 theImage)
+{
+  std::vector<gp_Lin> aLines;
+  for (const ShrunkRoundLine& aLine : theShrunkRoundLines)
+  {
+    if (aLine.myOwner == theOwner)
+    {
+      aLines.push_back(aLine.myLine);
+    }
+  }
+  if (aLines.empty())
+  {
+    return;
+  }
+  typedef NCollection_IndexedDataMap<TopoDS_Shape,
+                                     NCollection_List<TopoDS_Shape>,
+                                     TopTools_ShapeMapHasher>
+    Ancestors;
+  // the edges with one face, seams, degenerated edges and the shape's own
+  // edges apart
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> anOwnEdges;
+  TopExp::MapShapes(theShape, TopAbs_EDGE, anOwnEdges);
+  const auto aLoneEdges = [&](const NCollection_List<TopoDS_Shape>& theLF,
+                              NCollection_List<TopoDS_Shape>&       theLone) {
+    Ancestors anEF;
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(theLF); anIt.More(); anIt.Next())
+    {
+      TopExp::MapShapesAndAncestors(anIt.Value(), TopAbs_EDGE, TopAbs_FACE, anEF);
+    }
+    for (int i = 1; i <= anEF.Extent(); ++i)
+    {
+      if (anEF(i).Extent() == 1 && !BRep_Tool::Degenerated(TopoDS::Edge(anEF.FindKey(i)))
+          && !anOwnEdges.Contains(anEF.FindKey(i)))
+      {
+        theLone.Append(anEF.FindKey(i));
+      }
+    }
+  };
+  NCollection_List<TopoDS_Shape> aLone;
+  aLoneEdges(theFaces, aLone);
+  if (aLone.IsEmpty())
+  {
+    return;
+  }
+  double                                                 aTol = 0.;
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aLoneVertices, aLoneElsewhere;
+  for (NCollection_List<TopoDS_Shape>::Iterator anIt(aLone); anIt.More(); anIt.Next())
+  {
+    const TopoDS_Edge& anE   = TopoDS::Edge(anIt.Value());
+    double             aTolE = BRep_Tool::Tolerance(anE);
+    for (TopoDS_Iterator aVIt(anE); aVIt.More(); aVIt.Next())
+    {
+      aTolE = std::max(aTolE, BRep_Tool::Tolerance(TopoDS::Vertex(aVIt.Value())));
+    }
+    const BRepAdaptor_Curve aBAC(anE);
+    bool                    isOnLine = false;
+    for (size_t k = 0; k < aLines.size() && !isOnLine; ++k)
+    {
+      isOnLine = true;
+      for (int j = 0; j <= 2 && isOnLine; ++j)
+      {
+        const gp_Pnt aP = aBAC.Value(aBAC.FirstParameter()
+                                     + (aBAC.LastParameter() - aBAC.FirstParameter()) * j / 2.);
+        isOnLine        = aLines[k].Distance(aP) <= aTolE + Precision::Confusion();
+      }
+    }
+    if (!isOnLine)
+    {
+      aLoneElsewhere.Add(anE);
+      continue;
+    }
+    aTol = std::max(aTol, aTolE);
+    for (TopoDS_Iterator aVIt(anE); aVIt.More(); aVIt.Next())
+    {
+      aLoneVertices.Add(aVIt.Value());
+    }
+  }
+  if (aLoneVertices.IsEmpty())
+  {
+    return;
+  }
+  BRepBuilderAPI_Sewing aSew(2. * aTol, true, false, true, false);
+  for (NCollection_List<TopoDS_Shape>::Iterator anIt(theFaces); anIt.More(); anIt.Next())
+  {
+    aSew.Add(anIt.Value());
+  }
+  aSew.Perform();
+  if (aSew.NbContigousEdges() == 0)
+  {
+    return;
+  }
+  NCollection_List<TopoDS_Shape> aSewn;
+  for (NCollection_List<TopoDS_Shape>::Iterator anIt(theFaces); anIt.More(); anIt.Next())
+  {
+    const TopoDS_Shape& aF = anIt.Value();
+    if (!aSew.IsModified(aF))
+    {
+      aSewn.Append(aF);
+      continue;
+    }
+    const TopoDS_Shape aNewF    = aSew.Modified(aF);
+    bool               isAtLine = false;
+    for (TopExp_Explorer anExp(aF, TopAbs_VERTEX); anExp.More() && !isAtLine; anExp.Next())
+    {
+      isAtLine = aLoneVertices.Contains(anExp.Current());
+    }
+    if (aNewF.IsNull() || aNewF.ShapeType() != TopAbs_FACE || !isAtLine)
+    {
+      return;
+    }
+    aSewn.Append(aNewF.Oriented(aF.Orientation()));
+  }
+  NCollection_List<TopoDS_Shape> aLoneNow;
+  aLoneEdges(aSewn, aLoneNow);
+  if (aLoneNow.Extent() != aLoneElsewhere.Extent())
+  {
+    return;
+  }
+  for (NCollection_List<TopoDS_Shape>::Iterator anIt(aLoneNow); anIt.More(); anIt.Next())
+  {
+    if (!aLoneElsewhere.Contains(anIt.Value()))
+    {
+      return;
+    }
+  }
+  // what the faces and their edges became
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aRoots, aDone;
+  for (NCollection_List<TopoDS_Shape>::Iterator anIt(theImage.Roots()); anIt.More(); anIt.Next())
+  {
+    aRoots.Add(anIt.Value());
+  }
+  const auto aBind = [&](const TopoDS_Shape& theOld, const TopoDS_Shape& theNew) {
+    if (!theNew.IsNull() && !theNew.IsSame(theOld) && theNew.ShapeType() == theOld.ShapeType()
+        && !theImage.HasImage(theOld) && (theImage.IsImage(theOld) || aRoots.Contains(theOld)))
+    {
+      theImage.Bind(theOld, theNew.Oriented(theOld.Orientation()));
+    }
+  };
+  NCollection_List<TopoDS_Shape>::Iterator aNewIt(aSewn);
+  for (NCollection_List<TopoDS_Shape>::Iterator anIt(theFaces); anIt.More();
+       anIt.Next(), aNewIt.Next())
+  {
+    aBind(anIt.Value(), aNewIt.Value());
+    for (TopExp_Explorer anExp(anIt.Value(), TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      const TopoDS_Shape& anE = anExp.Current();
+      if (aDone.Add(anE) && aSew.IsModifiedSubShape(anE))
+      {
+        aBind(anE, aSew.ModifiedSubShape(anE));
+      }
+    }
+  }
+  theFaces = aSewn;
+  ++theNbSewnAlongShrunkRounds;
+}
+
+//=================================================================================================
+
 void BRepOffset_MakeOffset::MakeOffsetFaces(
   NCollection_DataMap<TopoDS_Shape, BRepOffset_Offset, TopTools_ShapeMapHasher>& theMapSF,
   const Message_ProgressRange&                                                   theRange)
@@ -8999,6 +9300,25 @@ void BRepOffset_MakeOffset::MakeOffsetFaces(
       {
         aTwins.Bind(aLong[0], aLong[1]);
         aTwins.Bind(aLong[1], aLong[0]);
+      }
+    }
+  }
+  // A round that shrinks to a line and mitres with the next has two long
+  // edges of different length and no one image for them: its line is noted
+  // for MakeShells(), where the two edges left along it are made one.
+  forgetShrunkRoundLines(this);
+  if (BRepOffset_FixLevel() >= 5 && myJoin == GeomAbs_Arc)
+  {
+    for (aItLF.Initialize(aLF); aItLF.More(); aItLF.Next())
+    {
+      const TopoDS_Face& aF = TopoDS::Face(aItLF.Value());
+      gp_Lin             aLine;
+      if (isMitredVanishedRound(aF,
+                                myFaceOffset.IsBound(aF) ? myFaceOffset(aF) : myOffset,
+                                myAnalyse,
+                                aLine))
+      {
+        theShrunkRoundLines.push_back({this, aLine});
       }
     }
   }
@@ -15006,6 +15326,10 @@ void BRepOffset_MakeOffset::MakeShells(const Message_ProgressRange& theRange)
     }
   }
   //
+  if (!bDone && BRepOffset_FixLevel() >= 5 && myJoin == GeomAbs_Arc)
+  {
+    sewAlongShrunkRounds(this, myInitialShape, aLSF, myImageOffset);
+  }
   if (!bDone)
   {
     BRepTools_Quilt                          Glue;
