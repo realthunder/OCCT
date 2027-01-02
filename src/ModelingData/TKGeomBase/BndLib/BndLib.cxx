@@ -35,6 +35,8 @@
 #include <Standard_Failure.hxx>
 #include <ElSLib.hxx>
 
+#include <cmath>
+
 static int ComputeBox(const gp_Hypr& aHypr, const double aT1, const double aT2, Bnd_Box& aBox);
 
 namespace
@@ -1410,107 +1412,6 @@ static void ComputeSphere(const gp_Sphere& Sphere,
   }
 }
 
-//=======================================================================
-// function : computeDegeneratedTorus
-// purpose  : compute bounding box for degenerated torus
-//=======================================================================
-
-static void computeDegeneratedTorus(const gp_Torus& theTorus,
-                                    const double    theUMin,
-                                    const double    theUMax,
-                                    const double    theVMin,
-                                    const double    theVMax,
-                                    Bnd_Box&        theB)
-{
-  gp_Pnt aP  = theTorus.Location();
-  double aRa = theTorus.MajorRadius();
-  double aRi = theTorus.MinorRadius();
-  double aXmin, anYmin, aZmin, aXmax, anYmax, aZmax;
-  aXmin  = aP.X() - aRa - aRi;
-  aXmax  = aP.X() + aRa + aRi;
-  anYmin = aP.Y() - aRa - aRi;
-  anYmax = aP.Y() + aRa + aRi;
-  aZmin  = aP.Z() - aRi;
-  aZmax  = aP.Z() + aRi;
-
-  double aPhi = std::acos(-aRa / aRi);
-
-  constexpr double anUper = 2. * M_PI - Precision::PConfusion();
-  double           aVper  = 2. * aPhi - Precision::PConfusion();
-  if (theUMax - theUMin >= anUper && theVMax - theVMin >= aVper)
-  {
-    // a whole torus
-    theB.Update(aXmin, anYmin, aZmin, aXmax, anYmax, aZmax);
-    return;
-  }
-
-  double        anU, aV;
-  double        anUmax = theUMin + 2. * M_PI;
-  const gp_Ax3& aPos   = theTorus.Position();
-  gp_Pnt        aPExt  = aP;
-  aPExt.SetX(aXmin);
-  ElSLib::TorusParameters(aPos, aRa, aRi, aPExt, anU, aV);
-  anU = ElCLib::InPeriod(anU, theUMin, anUmax);
-  if (anU >= theUMin && anU <= theUMax && aV >= theVMin && aV <= theVMax)
-  {
-    theB.Add(aPExt);
-  }
-  //
-  aPExt.SetX(aXmax);
-  ElSLib::TorusParameters(aPos, aRa, aRi, aPExt, anU, aV);
-  anU = ElCLib::InPeriod(anU, theUMin, anUmax);
-  if (anU >= theUMin && anU <= theUMax && aV >= theVMin && aV <= theVMax)
-  {
-    theB.Add(aPExt);
-  }
-  aPExt.SetX(aP.X());
-  //
-  aPExt.SetY(anYmin);
-  ElSLib::TorusParameters(aPos, aRa, aRi, aPExt, anU, aV);
-  anU = ElCLib::InPeriod(anU, theUMin, anUmax);
-  if (anU >= theUMin && anU <= theUMax && aV >= theVMin && aV <= theVMax)
-  {
-    theB.Add(aPExt);
-  }
-  //
-  aPExt.SetY(anYmax);
-  ElSLib::TorusParameters(aPos, aRa, aRi, aPExt, anU, aV);
-  anU = ElCLib::InPeriod(anU, theUMin, anUmax);
-  if (anU >= theUMin && anU <= theUMax && aV >= theVMin && aV <= theVMax)
-  {
-    theB.Add(aPExt);
-  }
-  aPExt.SetY(aP.Y());
-  //
-  aPExt.SetZ(aZmin);
-  ElSLib::TorusParameters(aPos, aRa, aRi, aPExt, anU, aV);
-  anU = ElCLib::InPeriod(anU, theUMin, anUmax);
-  if (anU >= theUMin && anU <= theUMax && aV >= theVMin && aV <= theVMax)
-  {
-    theB.Add(aPExt);
-  }
-  //
-  aPExt.SetZ(aZmax);
-  ElSLib::TorusParameters(aPos, aRa, aRi, aPExt, anU, aV);
-  anU = ElCLib::InPeriod(anU, theUMin, anUmax);
-  if (anU >= theUMin && anU <= theUMax && aV >= theVMin && aV <= theVMax)
-  {
-    theB.Add(aPExt);
-  }
-  //
-  // Add boundaries of patch
-  // UMin, UMax
-  gp_Circ aC = ElSLib::TorusUIso(aPos, aRa, aRi, theUMin);
-  BndLib::Add(aC, theVMin, theVMax, 0., theB);
-  aC = ElSLib::TorusUIso(aPos, aRa, aRi, theUMax);
-  BndLib::Add(aC, theVMin, theVMax, 0., theB);
-  // VMin, VMax
-  aC = ElSLib::TorusVIso(aPos, aRa, aRi, theVMin);
-  BndLib::Add(aC, theUMin, theUMax, 0., theB);
-  aC = ElSLib::TorusVIso(aPos, aRa, aRi, theVMax);
-  BndLib::Add(aC, theUMin, theUMax, 0., theB);
-}
-
 void BndLib::Add(const gp_Sphere& S,
                  const double     UMin,
                  const double     UMax,
@@ -1538,6 +1439,68 @@ void BndLib::Add(const gp_Sphere& S, const double Tol, Bnd_Box& B)
   B.Enlarge(Tol);
 }
 
+namespace
+{
+//! A range of an angle as the ring's box takes it: from myFirst over mySpan,
+//! a whole turn where the span reaches one, or where an end is not finite.
+struct AngleRange
+{
+  double myFirst;
+  double mySpan;
+
+  AngleRange(const double theP1, const double theP2)
+      : myFirst(0.),
+        mySpan(2. * M_PI)
+  {
+    if (!std::isfinite(theP1) || !std::isfinite(theP2))
+    {
+      return;
+    }
+    const double aSpan = std::abs(theP2 - theP1);
+    if (aSpan < 2. * M_PI)
+    {
+      myFirst = std::min(theP1, theP2);
+      mySpan  = aSpan;
+    }
+  }
+
+  double Last() const { return myFirst + mySpan; }
+
+  //! Whether the angle, or the angle a number of turns on, is in the range.
+  //! An angle a hair outside counts as inside: the point it gives is a hair
+  //! off the patch, where a point left out could leave the box too small.
+  bool Holds(const double theAngle) const
+  {
+    constexpr double THE_HAIR = 1.e-9;
+    double           aTurned  = std::fmod(theAngle - myFirst, 2. * M_PI);
+    if (aTurned < 0.)
+    {
+      aTurned += 2. * M_PI;
+    }
+    return aTurned <= mySpan + THE_HAIR || aTurned >= 2. * M_PI - THE_HAIR;
+  }
+};
+
+//! Adds a whole ring, exactly: along an axis it reaches Ra h + Ri to either
+//! side of its centre, h the length of what the plane of the ring has of
+//! that axis.
+void addWholeRing(const gp_Torus& theTorus, Bnd_Box& theB)
+{
+  const gp_XYZ aO = theTorus.Location().XYZ();
+  const gp_XYZ aX = theTorus.XAxis().Direction().XYZ();
+  const gp_XYZ aY = theTorus.YAxis().Direction().XYZ();
+  gp_XYZ       aHalf;
+  for (int i = 1; i <= 3; ++i)
+  {
+    aHalf.SetCoord(i,
+                   theTorus.MajorRadius() * std::hypot(aX.Coord(i), aY.Coord(i))
+                     + theTorus.MinorRadius());
+  }
+  theB.Add(gp_Pnt(aO - aHalf));
+  theB.Add(gp_Pnt(aO + aHalf));
+}
+} // namespace
+
 void BndLib::Add(const gp_Torus& S,
                  const double    UMin,
                  const double    UMax,
@@ -1546,91 +1509,97 @@ void BndLib::Add(const gp_Torus& S,
                  const double    Tol,
                  Bnd_Box&        B)
 {
-
-  int Fi1;
-  int Fi2;
-  if (VMax < VMin)
+  // The patch is O + (Ra + Ri cos v) (cos u X + sin u Y) + Ri sin v Z. Along
+  // an axis of which the ring's own axes have a, b and c, that is
+  //   O + (Ra + Ri cos v) g + Ri c sin v,  g = a cos u + b sin u,
+  // and g runs over an interval as u runs over its range: between its values
+  // at the two ends, and as far as +-hypot(a, b) where the range holds the
+  // angle of that. For any v the patch is greatest and least at an end of
+  // the interval, and for g at an end it is
+  //   O + Ra g + Ri hypot(g, c) cos(v - atan2(c, g)),
+  // greatest and least at the ends of v's range or where the range holds
+  // that angle or the one opposite. So the box is exact, for any two radii.
+  // Before, each circle about the axis was taken by a polygon laid around
+  // it, 1 / cos(pi/8) of its radius, and the tube by eight points on it: the
+  // ring's box 8% of its radius too large, and too small for a fat ring that
+  // is turned (radii 10 and 9, the axis 67.5 degrees off: 12.66 for 12.83);
+  // and a ring whose tube reaches across its axis had the box of one along Z
+  // whichever way it was turned.
+  const AngleRange aURange(UMin, UMax);
+  const AngleRange aVRange(VMin, VMax);
+  if (aURange.mySpan >= 2. * M_PI && aVRange.mySpan >= 2. * M_PI)
   {
-    Fi1 = static_cast<int>(std::floor(VMax / (M_PI / 4.)));
-    Fi2 = static_cast<int>(std::floor(VMin / (M_PI / 4.)));
-  }
-  else
-  {
-    Fi1 = static_cast<int>(std::floor(VMin / (M_PI / 4.)));
-    Fi2 = static_cast<int>(std::floor(VMax / (M_PI / 4.)));
-  }
-  Fi2++;
-
-  const double Ra = S.MajorRadius();
-  const double Ri = S.MinorRadius();
-
-  if (Fi2 < Fi1)
-  {
-    return;
-  }
-
-  if (Ra < Ri)
-  {
-    computeDegeneratedTorus(S, UMin, UMax, VMin, VMax, B);
+    addWholeRing(S, B);
     B.Enlarge(Tol);
     return;
   }
 
-  // Cache direction vectors.
-  const gp_XYZ aZDir   = S.Axis().Direction().XYZ();
-  const gp_XYZ aLocXYZ = S.Location().XYZ();
-  const gp_Pnt aXd(S.XAxis().Direction().XYZ());
-  const gp_Pnt aYd(S.YAxis().Direction().XYZ());
+  const double Ra = S.MajorRadius();
+  const double Ri = S.MinorRadius();
+  const gp_XYZ aO = S.Location().XYZ();
+  const gp_XYZ aX = S.XAxis().Direction().XYZ();
+  const gp_XYZ aY = S.YAxis().Direction().XYZ();
+  const gp_XYZ aZ = S.Axis().Direction().XYZ();
 
-  // Multipliers for torus cross-section points at 45-degree intervals.
-  // radiusMult[i]: multiplier for Ri in radius calculation (Ra + Ri * radiusMult[i])
-  // zMult[i]: multiplier for Ri in Z offset calculation (Ri * zMult[i])
-  // THE_COS_PI4 = cos(45 deg) = sin(45 deg) = 0.707...
-  constexpr double aRadiusMult[8] =
-    {1., THE_COS_PI4, 0., -THE_COS_PI4, -1., -THE_COS_PI4, 0., THE_COS_PI4};
-  constexpr double aZMult[8] =
-    {0., THE_COS_PI4, 1., THE_COS_PI4, 0., -THE_COS_PI4, -1., -THE_COS_PI4};
+  const double aCosV[2] = {std::cos(aVRange.myFirst), std::cos(aVRange.Last())};
+  const double aSinV[2] = {std::sin(aVRange.myFirst), std::sin(aVRange.Last())};
 
-  // Lambda to add torus cross-section point by index (0-7).
-  const auto addTorusPoint = [&](int theIdx) {
-    const double aRadius = Ra + Ri * aRadiusMult[theIdx];
-    const gp_Pnt aCenter(aLocXYZ + (Ri * aZMult[theIdx]) * aZDir);
-    Compute(UMin, UMax, aRadius, aRadius, aXd, aYd, aCenter, B);
-  };
-
-  // Add points from Fi1 to Fi2, handling wrap-around for indices.
-  // Use ((i % 8) + 8) % 8 to handle negative indices correctly
-  // (C++ modulo can return negative values for negative dividends).
-  for (int i = Fi1; i <= Fi2; ++i)
+  gp_XYZ aMin, aMax;
+  for (int i = 1; i <= 3; ++i)
   {
-    addTorusPoint(((i % 8) + 8) % 8);
-  }
+    const double a = aX.Coord(i);
+    const double b = aY.Coord(i);
+    const double c = aZ.Coord(i);
 
+    // the interval of g
+    double       aG[2] = {0., 0.};
+    const double aH    = std::hypot(a, b);
+    if (aH > gp::Resolution())
+    {
+      const double aPhi = std::atan2(b, a);
+      const double aG1  = aH * std::cos(aURange.myFirst - aPhi);
+      const double aG2  = aH * std::cos(aURange.Last() - aPhi);
+      aG[0]             = aURange.Holds(aPhi + M_PI) ? -aH : std::min(aG1, aG2);
+      aG[1]             = aURange.Holds(aPhi) ? aH : std::max(aG1, aG2);
+    }
+
+    double aLow  = RealLast();
+    double aHigh = -RealLast();
+    for (const double g : aG)
+    {
+      for (int k = 0; k < 2; ++k)
+      {
+        const double anEnd = Ra * g + Ri * (g * aCosV[k] + c * aSinV[k]);
+        aLow               = std::min(aLow, anEnd);
+        aHigh              = std::max(aHigh, anEnd);
+      }
+      const double aRho = std::hypot(g, c);
+      if (aRho > gp::Resolution())
+      {
+        const double aPsi = std::atan2(c, g);
+        if (aVRange.Holds(aPsi))
+        {
+          aHigh = std::max(aHigh, Ra * g + Ri * aRho);
+        }
+        if (aVRange.Holds(aPsi + M_PI))
+        {
+          aLow = std::min(aLow, Ra * g - Ri * aRho);
+        }
+      }
+    }
+    aMin.SetCoord(i, aO.Coord(i) + aLow);
+    aMax.SetCoord(i, aO.Coord(i) + aHigh);
+  }
+  B.Add(gp_Pnt(aMin));
+  B.Add(gp_Pnt(aMax));
   B.Enlarge(Tol);
 }
 
 void BndLib::Add(const gp_Torus& S, const double Tol, Bnd_Box& B)
 {
-  const double aRMa = S.MajorRadius();
-  const double aRmi = S.MinorRadius();
-  const double aR   = aRMa + aRmi;
-  const gp_XYZ aO   = S.Location().XYZ();
-  const gp_XYZ aXd  = S.XAxis().Direction().XYZ();
-  const gp_XYZ aYd  = S.YAxis().Direction().XYZ();
-  const gp_XYZ aZd  = S.Axis().Direction().XYZ();
-  // Precompute scaled direction vectors.
-  const gp_XYZ aRXd  = aR * aXd;
-  const gp_XYZ aRYd  = aR * aYd;
-  const gp_XYZ aRiZd = aRmi * aZd;
-  // Add 8 corner points of torus bounding box.
-  B.Add(gp_Pnt(aO - aRXd - aRYd + aRiZd));
-  B.Add(gp_Pnt(aO - aRXd - aRYd - aRiZd));
-  B.Add(gp_Pnt(aO + aRXd - aRYd + aRiZd));
-  B.Add(gp_Pnt(aO + aRXd - aRYd - aRiZd));
-  B.Add(gp_Pnt(aO - aRXd + aRYd + aRiZd));
-  B.Add(gp_Pnt(aO - aRXd + aRYd - aRiZd));
-  B.Add(gp_Pnt(aO + aRXd + aRYd + aRiZd));
-  B.Add(gp_Pnt(aO + aRXd + aRYd - aRiZd));
+  // (the corners of the ring's own box, taken before, are outside the ring
+  // where it is turned)
+  addWholeRing(S, B);
   B.Enlarge(Tol);
 }
 

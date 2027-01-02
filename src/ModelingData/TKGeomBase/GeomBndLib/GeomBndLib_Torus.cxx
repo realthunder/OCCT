@@ -14,8 +14,7 @@
 #include <GeomBndLib_Torus.hxx>
 
 #include <BndLib.hxx>
-#include <GeomAdaptor_Surface.hxx>
-#include <GeomBndLib_OtherSurface.hxx>
+#include <gp_Torus.hxx>
 
 //=================================================================================================
 
@@ -47,16 +46,13 @@ Bnd_Box GeomBndLib_Torus::BoxOptimal(double theUMin,
                                      double theVMax,
                                      double theTol) const
 {
-  GeomAdaptor_Surface     anAdaptor(myGeom);
-  GeomBndLib_OtherSurface anOther(anAdaptor);
-  return anOther.BoxOptimal(theUMin, theUMax, theVMin, theVMax, theTol);
+  // The ring's box is exact by a closed form (BndLib): nothing to search.
+  return Box(theUMin, theUMax, theVMin, theVMax, theTol);
 }
 
 //=================================================================================================
 
 Bnd_Box GeomBndLib_Torus::BoxOptimal(double theTol) const
 {
-  GeomAdaptor_Surface     anAdaptor(myGeom);
-  GeomBndLib_OtherSurface anOther(anAdaptor);
-  return anOther.BoxOptimal(theTol);
+  return Box(theTol);
 }
