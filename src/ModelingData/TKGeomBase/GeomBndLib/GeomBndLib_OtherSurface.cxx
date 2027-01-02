@@ -199,7 +199,13 @@ Bnd_Box GeomBndLib_OtherSurface::BoxOptimal(double theUMin,
     {
       for (int j = 1; j <= Nv; ++j)
       {
-        if (aPnts(i, j).Coord(k + 1) - CMin < d)
+        // "Within the deflection" takes in the deflection itself, to the
+        // tolerance: where the extreme by samples is a midpoint between two grid
+        // points of equal value, they are exactly the deflection from it, and
+        // with "less than" none of them qualified; nothing was searched on that
+        // side, and the box came out short by what the search finds (a ball
+        // stretched along the axes: 0.43% of its size).
+        if (aPnts(i, j).Coord(k + 1) - CMin < d + eps)
         {
           double umin = theUMin + std::max(0, i - 2) * du;
           double umax = theUMin + std::min(Nu - 1, i) * du;
@@ -219,7 +225,7 @@ Bnd_Box GeomBndLib_OtherSurface::BoxOptimal(double theUMin,
             CMin = cmin;
           }
         }
-        else if (CMax - aPnts(i, j).Coord(k + 1) < d)
+        else if (CMax - aPnts(i, j).Coord(k + 1) < d + eps)
         {
           double umin = theUMin + std::max(0, i - 2) * du;
           double umax = theUMin + std::min(Nu - 1, i) * du;

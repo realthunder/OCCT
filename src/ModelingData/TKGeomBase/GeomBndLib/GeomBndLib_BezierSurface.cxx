@@ -228,7 +228,13 @@ Bnd_Box GeomBndLib_BezierSurface::BoxOptimal(double theUMin,
     {
       for (int aJ = 1; aJ <= aNbVSamples; ++aJ)
       {
-        if (aPnts(anI, aJ).Coord(aK + 1) - aCMin < aDiff)
+        // "Within the deflection" takes in the deflection itself, to the
+        // tolerance: where the extreme by samples is a midpoint between two grid
+        // points of equal value, they are exactly the deflection from it, and
+        // with "less than" none of them qualified; nothing was searched on that
+        // side, and the box came out short by what the search finds (a ball
+        // stretched along the axes: 0.43% of its size).
+        if (aPnts(anI, aJ).Coord(aK + 1) - aCMin < aDiff + anEps)
         {
           const double anUMin  = theUMin + std::max(0, anI - 2) * aDU;
           const double anUMax  = theUMin + std::min(aNbUSamples - 1, anI) * aDU;
@@ -248,7 +254,7 @@ Bnd_Box GeomBndLib_BezierSurface::BoxOptimal(double theUMin,
             aCMin = aLocMin;
           }
         }
-        else if (aCMax - aPnts(anI, aJ).Coord(aK + 1) < aDiff)
+        else if (aCMax - aPnts(anI, aJ).Coord(aK + 1) < aDiff + anEps)
         {
           const double anUMin  = theUMin + std::max(0, anI - 2) * aDU;
           const double anUMax  = theUMin + std::min(aNbUSamples - 1, anI) * aDU;
