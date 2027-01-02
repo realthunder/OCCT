@@ -128,6 +128,17 @@ static occ::handle<Geom_Surface> newSurface(
   return aNewSurf;
 }
 
+// true for a face that has a surface and gets no new one
+static bool keepsItsSurface(
+  const NCollection_IndexedDataMap<occ::handle<Standard_Transient>,
+                                   occ::handle<Standard_Transient>>& theMap,
+  const TopoDS_Face&                                                 theFace)
+{
+  TopLoc_Location                  aLoc;
+  const occ::handle<Geom_Surface>& aSurf = BRep_Tool::Surface(theFace, aLoc);
+  return !aSurf.IsNull() && !theMap.Contains(aSurf);
+}
+
 static bool newParameter(const gp_Pnt&                  thePoint,
                          const occ::handle<Geom_Curve>& theCurve,
                          const double                   theFirst,
@@ -369,6 +380,20 @@ static bool IsConvert(const TopoDS_Edge& E)
 bool BRepTools_NurbsConvertModification::NewTriangulation(const TopoDS_Face&               theFace,
                                                           occ::handle<Poly_Triangulation>& theTri)
 {
+  // A face that has a surface and keeps it -- it is a spline already -- is
+  // no new face for its mesh: it stays the face it is, mesh and all, or is
+  // copied empty when one of its edges changes, as it is without a mesh. An
+  // answer of true made BRepTools_Modifier build it anew "with bare
+  // triangulation", without its surface: a box of splines that carries a
+  // mesh came back with six faces that have none, which nothing after the
+  // conversion is prepared for (NewCurve2d first). As NewPolygon does for an
+  // edge that keeps its curve. A face that is a mesh and nothing else is
+  // still copied.
+  if (keepsItsSurface(myMap, theFace))
+  {
+    return false;
+  }
+
   if (!BRepTools_CopyModification::NewTriangulation(theFace, theTri))
   {
     return false;
@@ -934,6 +959,13 @@ bool BRepTools_NurbsConvertModification::NewPolygonOnTriangulation(
   const TopoDS_Face&                        theFace,
   occ::handle<Poly_PolygonOnTriangulation>& thePoly)
 {
+  // no new triangulation for such a face (NewTriangulation), so no polygon
+  // on one
+  if (keepsItsSurface(myMap, theFace))
+  {
+    return false;
+  }
+
   if (!BRepTools_CopyModification::NewPolygonOnTriangulation(theEdge, theFace, thePoly))
   {
     return false;
