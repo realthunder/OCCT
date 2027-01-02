@@ -54,6 +54,33 @@
 #include <TopoDS_Edge.hxx>
 #include <gp_Elips.hxx>
 #include <ApproxInt_KnotTools.hxx>
+#include <Standard_Failure.hxx>
+
+#include <optional>
+
+namespace
+{
+// the iterations on its parameters that the second approximation of a walked
+// line is given
+constexpr int THE_SECOND_PASS_ITERATIONS = 5;
+// and by how much its curves must lie nearer to each other than the first's to
+// be taken for it. A choice, not a gap in nature: a second that is better by
+// less than a fifth is not worth other edges in a file. Over the common, cut
+// and fuse of two hundred random pairs of a ring and another solid, 444 such
+// curves: the second was worse for 39, within a fifth of the first for 72
+// (1.00 to 1.18 times nearer), and 1.36 times nearer or more for 333; 336 of
+// the 444 still lay more than 1e-7 apart afterwards
+constexpr double THE_SECOND_PASS_GAIN = 1.25;
+// and the longest walked line that is given one. A choice by cost, not a
+// limit in nature. The pins dipping into a ring that it mends are lines of 10
+// to 21 points. Over those random pairs a second would be taken on lines of
+// up to 660 points; the bound leaves two of them, of 653 and 660 points, with
+// their first, and the longest it is taken on has 367. A prism with a spline wall on a ring has
+// lines of 774 to 10520 points: there a second took 0.02 to 0.24 s a line, a second in each
+// boolean, was taken for one line in fourteen and gave up with an exception
+// for another
+constexpr int THE_SECOND_PASS_MOST_POINTS = 500;
+} // namespace
 
 static void Parameters(const occ::handle<GeomAdaptor_Surface>&,
                        const occ::handle<GeomAdaptor_Surface>&,
@@ -136,6 +163,15 @@ static double FindMaxDistance(const occ::handle<Geom_Curve>&       theCurve,
                               const occ::handle<IntTools_Context>& theContext);
 
 static void CorrectPlaneBoundaries(double& aUmin, double& aUmax, double& aVmin, double& aVmax);
+
+static bool CurvesGap(const AppParCurves_MultiBSpCurve&       theMC,
+                      const bool                              theXYZ,
+                      const bool                              theUV1,
+                      const bool                              theUV2,
+                      const occ::handle<GeomAdaptor_Surface>& theS1,
+                      const occ::handle<GeomAdaptor_Surface>& theS2,
+                      const int                               theNbSamples,
+                      double&                                 theGap);
 
 //=================================================================================================
 
@@ -691,6 +727,80 @@ void IntTools_FaceFace::ComputeTolReached3d(const bool theToRunParallel)
 }
 
 //=================================================================================================
+// function : CurvesGap
+// purpose  : How far apart the curves of one approximated section line lie
+//            in space: the one in space, where it was approximated, and
+//            the ones in the two surfaces' parameters, each put on its
+//            surface, at theNbSamples + 1 parameters spread evenly from end
+//            to end, so between the walked points too. On the line itself
+//            they are one point. False where fewer than two of the three
+//            were approximated: then there is nothing to compare.
+//=================================================================================================
+static bool CurvesGap(const AppParCurves_MultiBSpCurve&       theMC,
+                      const bool                              theXYZ,
+                      const bool                              theUV1,
+                      const bool                              theUV2,
+                      const occ::handle<GeomAdaptor_Surface>& theS1,
+                      const occ::handle<GeomAdaptor_Surface>& theS2,
+                      const int                               theNbSamples,
+                      double&                                 theGap)
+{
+  theGap             = 0.;
+  const int aNbPoles = theMC.NbPoles();
+  if ((theXYZ ? 1 : 0) + (theUV1 ? 1 : 0) + (theUV2 ? 1 : 0) < 2 || aNbPoles < 2
+      || theNbSamples < 1)
+  {
+    return false;
+  }
+  occ::handle<Geom_BSplineCurve>   aC3d;
+  occ::handle<Geom2d_BSplineCurve> aC2d[2];
+  int                              anIndex = 1;
+  if (theXYZ)
+  {
+    NCollection_Array1<gp_Pnt> aPoles(1, aNbPoles);
+    theMC.Curve(anIndex++, aPoles);
+    aC3d = new Geom_BSplineCurve(aPoles, theMC.Knots(), theMC.Multiplicities(), theMC.Degree());
+  }
+  for (int k = 0; k < 2; ++k)
+  {
+    if (k == 0 ? theUV1 : theUV2)
+    {
+      NCollection_Array1<gp_Pnt2d> aPoles(1, aNbPoles);
+      theMC.Curve(anIndex++, aPoles);
+      aC2d[k] =
+        new Geom2d_BSplineCurve(aPoles, theMC.Knots(), theMC.Multiplicities(), theMC.Degree());
+    }
+  }
+  const double aFirst = theMC.Knots().First(), aLast = theMC.Knots().Last();
+  for (int i = 0; i <= theNbSamples; ++i)
+  {
+    const double aT = aFirst + (aLast - aFirst) * i / theNbSamples;
+    gp_Pnt       aP[3];
+    int          aNb = 0;
+    if (!aC3d.IsNull())
+    {
+      aP[aNb++] = aC3d->Value(aT);
+    }
+    for (int k = 0; k < 2; ++k)
+    {
+      if (!aC2d[k].IsNull())
+      {
+        const gp_Pnt2d aUV = aC2d[k]->Value(aT);
+        aP[aNb++]          = (k == 0 ? theS1 : theS2)->Value(aUV.X(), aUV.Y());
+      }
+    }
+    for (int a = 0; a < aNb; ++a)
+    {
+      for (int b = a + 1; b < aNb; ++b)
+      {
+        theGap = std::max(theGap, aP[a].Distance(aP[b]));
+      }
+    }
+  }
+  return true;
+}
+
+//=================================================================================================
 
 void IntTools_FaceFace::MakeCurve(const int                               Index,
                                   const occ::handle<Adaptor3d_TopolTool>& dom1,
@@ -1229,6 +1339,9 @@ reapprox:;
         double                                           tol2d, aTolApproxImp;
         NCollection_Sequence<occ::handle<IntPatch_Line>> aSeqOfL;
         GeomInt_WLApprox                                 theapp3d;
+        // what the approximation was made with, for the one made once more
+        int                                              aDegMin1 = 4, aDegMax1 = 8;
+        bool                                             aWithTangency1 = false;
         Approx_ParametrizationType                       aParType = Approx_ChordLength;
         //
         bool anApprox1 = myApprox1;
@@ -1327,6 +1440,9 @@ reapprox:;
 
           aParType =
             ApproxInt_KnotTools::DefineParType(WL, ifprm, ilprm, anApprox, anApprox1, anApprox2);
+          aDegMin1       = 4;
+          aDegMax1       = 8;
+          aWithTangency1 = false;
           if (myHS1 == myHS2)
           {
             theapp3d.SetParameters(myTolApprox, tol2d, 4, 8, 0, 30, false, aParType);
@@ -1345,6 +1461,9 @@ reapprox:;
               ApproxParameters(myHS1, myHS2, iDegMin, iDegMax, iNbIter);
               theapp3d
                 .SetParameters(myTolApprox, tol2d, iDegMin, iDegMax, iNbIter, 30, true, aParType);
+              aDegMin1       = iDegMin;
+              aDegMax1       = iDegMax;
+              aWithTangency1 = true;
             }
           }
 
@@ -1369,6 +1488,9 @@ reapprox:;
               {
 
                 theapp3d.SetParameters(myTolApprox, tol2d, 4, 8, 0, 30, true, aParType);
+                aDegMin1       = 4;
+                aDegMax1       = 8;
+                aWithTangency1 = true;
 
                 bool bUseSurfaces;
                 bUseSurfaces =
@@ -1379,12 +1501,79 @@ reapprox:;
                   rejectSurface = true;
                   // ######
                   theapp3d.SetParameters(myTolApprox, tol2d, 4, 8, 0, 30, false, aParType);
+                  aWithTangency1 = false;
                 }
               }
             }
             //
             theapp3d.Perform(myHS1, myHS2, WL, true, anApprox1, anApprox2, ifprm, ilprm);
           }
+          //
+          // The approximation is made without iterations on its parameters (one
+          // for two cylinders) and was taken as it came: it says what it reached,
+          // and that was not read. Where it did not reach what was asked it is
+          // made once more with iterations, and that one is taken where its
+          // curves lie nearer to each other than the first's by a clear step
+          // (CurvesGap, THE_SECOND_PASS_GAIN). A flat face crossing a ring at four
+          // degrees: the first was 1e-4 beside the points the flat face's edge
+          // has on the ring, ten times its tolerance, so that those points got no
+          // place on it and the section stayed open; on the second they have
+          // one. The second comes nearer to what was asked; more often than not
+          // it does not reach it either.
+          // The second is an object of its own, made when the first is
+          // complete, and guarded: the approximation with iterations can give
+          // up with an exception where the one without never comes (its least
+          // squares not done, met on walked lines of thousands of points, a
+          // prism's spline wall on a ring). Unguarded that exception left this
+          // function and the two faces lost their whole section. So an
+          // exception means what a second that is no better means: the first
+          // stands. And a line of more than THE_SECOND_PASS_MOST_POINTS points
+          // gets no second approximation at all.
+          bool                            aUseSecond = false;
+          std::optional<GeomInt_WLApprox> aSecond;
+          if (theapp3d.IsDone() && ilprm - ifprm < THE_SECOND_PASS_MOST_POINTS
+              && (theapp3d.TolReached3d() > myTolApprox || theapp3d.TolReached2d() > tol2d))
+          {
+            const bool aXYZ       = typs1 != GeomAbs_Plane && typs2 != GeomAbs_Plane;
+            const bool aUV1       = typs1 == GeomAbs_Plane   ? true
+                                    : typs2 == GeomAbs_Plane ? myApprox1
+                                                             : anApprox1;
+            const bool aUV2       = typs1 == GeomAbs_Plane   ? myApprox2
+                                    : typs2 == GeomAbs_Plane ? true
+                                                             : anApprox2;
+            const int  aNbSamples = 4 * std::max(ilprm - ifprm, 8);
+            double     aGap1 = 0., aGap2 = 0.;
+            try
+            {
+              if (CurvesGap(theapp3d.Value(1), aXYZ, aUV1, aUV2, myHS1, myHS2, aNbSamples, aGap1))
+              {
+                aSecond.emplace();
+                aSecond->SetParameters(myTolApprox,
+                                       tol2d,
+                                       aDegMin1,
+                                       aDegMax1,
+                                       THE_SECOND_PASS_ITERATIONS,
+                                       30,
+                                       aWithTangency1,
+                                       aParType);
+                aSecond->Perform(myHS1, myHS2, WL, aXYZ, aUV1, aUV2, ifprm, ilprm);
+                aUseSecond =
+                  aSecond->IsDone()
+                  && CurvesGap(aSecond->Value(1), aXYZ, aUV1, aUV2, myHS1, myHS2, aNbSamples, aGap2)
+                  && THE_SECOND_PASS_GAIN * aGap2 <= aGap1;
+              }
+            }
+            catch (Standard_Failure const& aFailure)
+            {
+              aUseSecond = false;
+#ifdef INTTOOLS_FACEFACE_DEBUG
+              std::cout << "IntTools_FaceFace: the second approximation gave up ("
+                        << aFailure.what() << "), the first stands" << std::endl;
+#endif
+              (void)aFailure;
+            }
+          }
+          const GeomInt_WLApprox& anApp = aUseSecond ? *aSecond : theapp3d;
           //
           if (!theapp3d.IsDone())
           {
@@ -1421,12 +1610,12 @@ reapprox:;
             }
             //
             int aNbMultiCurves, nbpoles;
-            aNbMultiCurves = theapp3d.NbMultiCurves();
+            aNbMultiCurves = anApp.NbMultiCurves();
             for (j = 1; j <= aNbMultiCurves; j++)
             {
               if (typs1 == GeomAbs_Plane)
               {
-                const AppParCurves_MultiBSpCurve& mbspc = theapp3d.Value(j);
+                const AppParCurves_MultiBSpCurve& mbspc = anApp.Value(j);
                 nbpoles                                 = mbspc.NbPoles();
 
                 NCollection_Array1<gp_Pnt2d> tpoles2d(1, nbpoles);
@@ -1512,7 +1701,7 @@ reapprox:;
 
               else if (typs2 == GeomAbs_Plane)
               {
-                const AppParCurves_MultiBSpCurve& mbspc = theapp3d.Value(j);
+                const AppParCurves_MultiBSpCurve& mbspc = anApp.Value(j);
                 nbpoles                                 = mbspc.NbPoles();
 
                 NCollection_Array1<gp_Pnt2d> tpoles2d(1, nbpoles);
@@ -1639,7 +1828,7 @@ reapprox:;
                 bIsValid1 = true;
                 bIsValid2 = true;
                 //
-                const AppParCurves_MultiBSpCurve& mbspc = theapp3d.Value(j);
+                const AppParCurves_MultiBSpCurve& mbspc = anApp.Value(j);
                 nbpoles                                 = mbspc.NbPoles();
                 NCollection_Array1<gp_Pnt> tpoles(1, nbpoles);
                 mbspc.Curve(1, tpoles);
