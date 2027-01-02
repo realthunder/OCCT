@@ -4514,6 +4514,83 @@ void ShapeUpgrade_UnifySameDomain::UnifyEdges()
 
 //=================================================================================================
 
+//=======================================================================
+// function : putRangesRight
+// purpose  : The context copies an edge whose vertex it has replaced, and
+//           ShapeBuild_Edge::CopyRanges clears both flags of the copy where
+//           the range of a periodic 3D curve begins at the end of its
+//           period or beyond; beyond, it moves that range into the period
+//           while a pcurve that is a line keeps the range it had (the
+//           part above the middle of a sphere's seam, as a fuse leaves
+//           it). Nothing put that right after the last Apply, and
+//           BRepCheck calls a right solid not valid. Where every edge of
+//           the input holds its flags, an edge of the result that shares
+//           its curves with none of them and does not hold the flags is
+//           given the range of its 3D curve on its pcurves again, in
+//           place, so the history names it as before. An edge that would
+//           get a tolerance above the largest of the input's edges, or
+//           above 1e-4 where that is less, is left as it is.
+//=======================================================================
+static void putRangesRight(const TopoDS_Shape& theInput, const TopoDS_Shape& theResult)
+{
+  // The cheap question first: is there such an edge in the result at all
+  bool hasOne = false;
+  for (TopExp_Explorer anExp(theResult, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+    if (!BRep_Tool::Degenerated(anEdge)
+        && !(BRep_Tool::SameRange(anEdge) && BRep_Tool::SameParameter(anEdge)))
+    {
+      hasOne = true;
+      break;
+    }
+  }
+  if (!hasOne)
+  {
+    return;
+  }
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> anInputEdges;
+  double                                                 aTolLimit = 0.;
+  for (TopExp_Explorer anExp(theInput, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+    if (!BRep_Tool::Degenerated(anEdge)
+        && !(BRep_Tool::SameRange(anEdge) && BRep_Tool::SameParameter(anEdge)))
+    {
+      // Not every edge of the input holds them: the result is left as it is
+      return;
+    }
+    // Without its location: the curves are those of the TShape
+    anInputEdges.Add(anEdge.Located(TopLoc_Location()));
+    aTolLimit = std::max(aTolLimit, BRep_Tool::Tolerance(anEdge));
+  }
+  aTolLimit = std::min(aTolLimit, 1.e-4);
+  for (TopExp_Explorer anExp(theResult, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+    if (BRep_Tool::Degenerated(anEdge)
+        || (BRep_Tool::SameRange(anEdge) && BRep_Tool::SameParameter(anEdge))
+        || anInputEdges.Contains(anEdge.Located(TopLoc_Location())))
+    {
+      continue;
+    }
+    // On a copy first, for the tolerance it would get
+    const double aTolBefore = BRep_Tool::Tolerance(anEdge);
+    TopoDS_Edge  aTrial     = TopoDS::Edge(anEdge.EmptyCopied());
+    BRepLib::SameRange(aTrial, Precision::Confusion());
+    BRepLib::SameParameter(aTrial, Precision::Confusion());
+    const double aTolTrial = BRep_Tool::Tolerance(aTrial);
+    if (aTolTrial > aTolBefore && aTolTrial > aTolLimit)
+    {
+      continue;
+    }
+    BRepLib::SameRange(anEdge, Precision::Confusion());
+    BRepLib::SameParameter(anEdge, Precision::Confusion());
+  }
+}
+
+//=================================================================================================
+
 void ShapeUpgrade_UnifySameDomain::Build()
 {
   TopExp::MapShapesAndAncestors(myInitShape, TopAbs_EDGE, TopAbs_FACE, myEFmap);
@@ -4526,6 +4603,7 @@ void ShapeUpgrade_UnifySameDomain::Build()
   {
     UnifyEdges();
   }
+  putRangesRight(myInitShape, myShape);
 
   // Fill the history of modifications during the operation
   FillHistory();
