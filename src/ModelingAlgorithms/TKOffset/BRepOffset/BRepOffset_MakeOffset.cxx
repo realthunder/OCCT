@@ -154,6 +154,8 @@
 #include <BOPTools_AlgoTools.hxx>
 #include <BOPTools_AlgoTools3D.hxx>
 #include <BRepClass_FaceClassifier.hxx>
+#include <BRepTopAdaptor_FClass2d.hxx>
+#include <GeomLProp_SLProps.hxx>
 #include <IntTools_Context.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 
@@ -1851,6 +1853,183 @@ static bool WallsCrossAtRemovedFace(
 }
 
 //=================================================================================================
+// function : HoldsOffsetOfConsumedFace
+// purpose  : A face is consumed by an offset where the offset is beyond its
+//           radius of curvature on the side it moves to: a round of radius 1
+//           moved 1.1 inward, a hole's wall moved outward past its axis. The
+//           offset of such a point is nearer to the face than the offset, so
+//           it is on no right answer; an answer that still holds it is wrong
+//           however valid it is called (the rounded half ball shrunk past
+//           its round: a solid of 72.98 for 73.07, of -0.85 for 8.38).
+//           Asked of a face consumed at every one of its samples only: a face
+//           consumed in part (a cone at its tip, a round at its radius) has
+//           right answers, its consumed part cut away.
+//           True where a face of theResult that is an image of such a face
+//           holds the offset of one of its samples.
+//=================================================================================================
+static bool HoldsOffsetOfConsumedFace(
+  BRepOffset_MakeOffset&                                                    theMO,
+  const TopoDS_Shape&                                                       theShape,
+  const TopoDS_Shape&                                                       theResult,
+  const double                                                              theOffset,
+  const NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher>& theFaceOffset,
+  const NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>&      theRemoved)
+{
+  constexpr int    THE_NB     = 7;     // samples along u and along v
+  constexpr double THE_BEYOND = 1.e-6; // 1 - offset x curvature below minus this
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aResultFaces;
+  for (TopExp_Explorer anExp(theShape, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Face& aFace = TopoDS::Face(anExp.Current());
+    if (theRemoved.Contains(aFace))
+    {
+      continue;
+    }
+    TopLoc_Location                  aLoc;
+    const occ::handle<Geom_Surface>& aSurfaceThere = BRep_Tool::Surface(aFace, aLoc);
+    if (aSurfaceThere.IsNull())
+    {
+      continue;
+    }
+    const double* aOwn    = theFaceOffset.Seek(aFace);
+    const double  aMoved  = aOwn != nullptr ? *aOwn : theOffset;
+    const double  anAlong = aFace.Orientation() == TopAbs_REVERSED ? -aMoved : aMoved;
+    if (anAlong == 0.)
+    {
+      continue;
+    }
+    // A plane has no radius, and a cylinder, a ball or a ring none smaller
+    // than its own: moved less than that, it has no sample consumed and is
+    // not sampled.
+    const BRepAdaptor_Surface anAdaptor(aFace, false);
+    double                    aLeastRadius = 0.;
+    switch (anAdaptor.GetType())
+    {
+      case GeomAbs_Plane:
+        continue;
+      case GeomAbs_Cylinder:
+        aLeastRadius = anAdaptor.Cylinder().Radius();
+        break;
+      case GeomAbs_Sphere:
+        aLeastRadius = anAdaptor.Sphere().Radius();
+        break;
+      case GeomAbs_Torus: {
+        const gp_Torus aTorus = anAdaptor.Torus();
+        aLeastRadius = std::min(aTorus.MinorRadius(), aTorus.MajorRadius() - aTorus.MinorRadius());
+        break;
+      }
+      default:
+        break;
+    }
+    if (aLeastRadius >= std::abs(aMoved))
+    {
+      continue;
+    }
+    const occ::handle<Geom_Surface> aSurface = BRep_Tool::Surface(aFace);
+    double                          aU1, aU2, aV1, aV2;
+    BRepTools::UVBounds(aFace, aU1, aU2, aV1, aV2);
+    // The curvature first, at every sample of the face's rectangle: a face
+    // with no sample consumed is left there, before anything that costs.
+    bool   isConsumed[THE_NB][THE_NB];
+    gp_Pnt anOffsetPnt[THE_NB][THE_NB];
+    int    aNbConsumed = 0;
+    for (int i = 0; i < THE_NB; ++i)
+    {
+      for (int j = 0; j < THE_NB; ++j)
+      {
+        isConsumed[i][j]     = false;
+        const double      aU = aU1 + (aU2 - aU1) * (i + 0.5) / THE_NB;
+        const double      aV = aV1 + (aV2 - aV1) * (j + 0.5) / THE_NB;
+        GeomLProp_SLProps aProps(aSurface, aU, aV, 2, Precision::Confusion());
+        if (!aProps.IsNormalDefined() || !aProps.IsCurvatureDefined())
+        {
+          continue;
+        }
+        // (the offset surface S + a N keeps its side along a principal
+        // direction of curvature k while 1 - a k > 0)
+        if (std::min(1. - anAlong * aProps.MaxCurvature(), 1. - anAlong * aProps.MinCurvature())
+            < -THE_BEYOND)
+        {
+          isConsumed[i][j]  = true;
+          anOffsetPnt[i][j] = aProps.Value().Translated(anAlong * gp_Vec(aProps.Normal()));
+          ++aNbConsumed;
+        }
+      }
+    }
+    if (aNbConsumed == 0)
+    {
+      continue;
+    }
+    // Consumed at every sample that is on the face?
+    BRepTopAdaptor_FClass2d aClass(aFace, Precision::PConfusion());
+    int                     aNbOn   = 0;
+    bool                    isWhole = true;
+    for (int i = 0; i < THE_NB && isWhole; ++i)
+    {
+      for (int j = 0; j < THE_NB && isWhole; ++j)
+      {
+        const gp_Pnt2d aUV(aU1 + (aU2 - aU1) * (i + 0.5) / THE_NB,
+                           aV1 + (aV2 - aV1) * (j + 0.5) / THE_NB);
+        if (aClass.Perform(aUV) != TopAbs_IN)
+        {
+          isConsumed[i][j] = false;
+          continue;
+        }
+        ++aNbOn;
+        isWhole = isConsumed[i][j];
+      }
+    }
+    if (!isWhole || aNbOn == 0)
+    {
+      continue;
+    }
+    // Its images in the answer: only a face made of this face's own offset
+    // holds the offset of a sample of it, a cap or a join face does not.
+    if (aResultFaces.IsEmpty())
+    {
+      TopExp::MapShapes(theResult, TopAbs_FACE, aResultFaces);
+    }
+    NCollection_List<TopoDS_Shape> anImages = theMO.Generated(aFace);
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(theMO.Modified(aFace)); anIt.More();
+         anIt.Next())
+    {
+      anImages.Append(anIt.Value());
+    }
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(anImages); anIt.More(); anIt.Next())
+    {
+      if (anIt.Value().ShapeType() != TopAbs_FACE || !aResultFaces.Contains(anIt.Value()))
+      {
+        continue;
+      }
+      const TopoDS_Face& anImage = TopoDS::Face(anIt.Value());
+      // (the face itself, the outside of a thick solid, is no offset of it)
+      TopLoc_Location anImageLoc;
+      if (anImage.IsSame(aFace) || BRep_Tool::Surface(anImage, anImageLoc) == aSurfaceThere)
+      {
+        continue;
+      }
+      const double aTol = std::max(10. * BRep_Tool::Tolerance(anImage), 1.e-6);
+      for (int i = 0; i < THE_NB; ++i)
+      {
+        for (int j = 0; j < THE_NB; ++j)
+        {
+          if (!isConsumed[i][j])
+          {
+            continue;
+          }
+          BRepClass_FaceClassifier aOnImage(anImage, anOffsetPnt[i][j], aTol);
+          if (aOnImage.State() == TopAbs_IN || aOnImage.State() == TopAbs_ON)
+          {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+//=================================================================================================
 
 void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRange)
 {
@@ -1921,6 +2100,43 @@ void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRang
       }
     }
   } aSewnAnswerNet{*this, theNbSewnAlongShrunkRounds};
+
+  // An answer that still holds the offset of a face the offset consumes is
+  // none (HoldsOffsetOfConsumedFace). From fix level 5: below it the answer
+  // stays what it was, wrong and called valid.
+  struct ConsumedFaceNet
+  {
+    BRepOffset_MakeOffset& myMO;
+
+    ~ConsumedFaceNet()
+    {
+      if (BRepOffset_FixLevel() < 5 || !myMO.myDone || myMO.myOffsetShape.IsNull())
+      {
+        return;
+      }
+      bool isHeld = false;
+      try
+      {
+        isHeld = HoldsOffsetOfConsumedFace(myMO,
+                                           myMO.myInitialShape,
+                                           myMO.myOffsetShape,
+                                           myMO.myOffset,
+                                           myMO.myFaceOffset,
+                                           myMO.myFaces);
+      }
+      catch (...)
+      {
+        // (a destructor: nothing leaves it; a face that cannot be asked is
+        // not called consumed)
+      }
+      if (isHeld)
+      {
+        myMO.myDone  = false;
+        myMO.myError = BRepOffset_UnknownError;
+        myMO.myOffsetShape.Nullify();
+      }
+    }
+  } aConsumedFaceNet{*this};
   const bool isNetOn = theThickSolidDepth == 0 && !myThickening;
   // An offset that came back inside out is made once more with the loops'
   // wires taken by the way their edges run (BRepAlgo_LoopByOrientation), as a
